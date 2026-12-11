@@ -3,7 +3,8 @@ use std::fs;
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use super::params::{
-    find_param, clamp_param_float, compute_discrete_perturbation, get_discrete_float, SEARCH_PARAMS,
+    atomic_write, find_param, clamp_param_float, compute_discrete_perturbation, get_discrete_float,
+    SEARCH_PARAMS,
 };
 
 pub struct SimpleRng(u64);
@@ -218,8 +219,7 @@ impl SpsaOptimizer {
         let json_str = serde_json::to_string_pretty(&state_data)
             .map_err(|e| format!("Failed to serialize SPSA state: {}", e))?;
 
-        fs::write(&self.state_path, json_str)
-            .map_err(|e| format!("Failed to write SPSA state to {}: {}", self.state_path.display(), e))
+        atomic_write(&self.state_path, &json_str)
     }
 
     pub fn load_state(&mut self) -> Result<(), String> {

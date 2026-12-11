@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 
 pub const DATA_DIR: &str = "data";
 pub const ENGINE_DIR: &str = "engine";
-pub const ENGINE_WEIGHTS_FILE: &str = "engine/weights.bin";
-pub const ENGINE_SEARCH_CONFIG_FILE: &str = "engine/search_config.yaml";
 pub const CHECKPOINTS_DIR: &str = "checkpoints";
 pub const CHAMPION_FILE: &str = "checkpoints/champion_weights.bin";
 pub const SPRT_MATCH_LOG: &str = "checkpoints/sprt_matches.log";
@@ -22,7 +20,9 @@ pub const CHECKPOINT_SIZE: u64 = 38_164_072;
 
 fn default_true() -> bool { true }
 fn default_cutechess_path() -> String { "C:/Users/evanh/works/software/cutechess/cutechess-cli.exe".to_string() }
-pub fn default_engine_name() -> String { "KittyEngineV5.exe".to_string() }
+pub fn default_engine_path() -> String {
+    "C:/Users/evanh/works/software/cutechess/engines/KittyEngineV5_experimental/KittyEngineV5.exe".to_string()
+}
 fn default_engine_args() -> String { String::new() }
 
 /// Canonicalizes path if possible, stripping Windows `\\?\` UNC prefix.
@@ -40,68 +40,40 @@ pub fn to_clean_path(p: &Path) -> PathBuf {
     }
 }
 
-/// Resolves an engine name (e.g. "KittyEngineV5.exe", "KittyEngineV5", or empty/default)
-/// to `(engine_executable_path, engine_dir)` under the `engine/` directory.
+/// Resolves an engine executable path to `(engine_executable_path, engine_dir)`.
+/// `weights.bin` and `search_config.yaml` are assumed to live in `engine_dir`.
 pub fn resolve_engine_path(spec: &str) -> (PathBuf, PathBuf) {
-    resolve_engine_path_in_dir(spec, Path::new(ENGINE_DIR))
-}
-
-fn resolve_engine_path_in_dir(spec: &str, engine_dir: &Path) -> (PathBuf, PathBuf) {
-    let clean_dir = to_clean_path(engine_dir);
     let trimmed = spec.trim();
-
-    // Helper to scan directory for the first .exe (sorted for determinism)
-    let find_first_exe = |dir: &Path| -> Option<PathBuf> {
-        if dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(dir) {
-                let mut exes: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.is_file()
-                            && p.extension()
-                                .and_then(|e| e.to_str())
-                                .map(|e| e.eq_ignore_ascii_case("exe"))
-                                .unwrap_or(false)
-                    })
-                    .collect();
-                exes.sort();
-                return exes.into_iter().next();
-            }
-        }
-        None
+    let effective = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        default_engine_path()
+    } else {
+        trimmed.to_string()
     };
 
-    // 1. If empty or "default", auto-detect in engine directory
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-        if let Some(exe) = find_first_exe(&clean_dir) {
-            return (to_clean_path(&exe), clean_dir);
-        }
-        return (clean_dir.join(default_engine_name()), clean_dir);
-    }
+    let raw = Path::new(&effective);
+    // If a bare filename without directory is given, look under ./engine/
+    let base = if raw.parent().map(|p| p.as_os_str().is_empty()).unwrap_or(true) {
+        Path::new(ENGINE_DIR).join(raw)
+    } else {
+        raw.to_path_buf()
+    };
 
-    // 2. Always resolve the engine file name under the `engine/` directory
-    //    (even if a legacy full/relative path was supplied)
-    let file_name = Path::new(trimmed)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(trimmed);
+    let exe = if base.is_file() {
+        to_clean_path(&base)
+    } else if !base.to_string_lossy().to_ascii_lowercase().ends_with(".exe") {
+        let with_exe = PathBuf::from(format!("{}.exe", base.display()));
+        to_clean_path(&with_exe)
+    } else {
+        to_clean_path(&base)
+    };
 
-    let candidate1 = clean_dir.join(file_name);
-    if candidate1.is_file() {
-        return (to_clean_path(&candidate1), clean_dir);
-    }
+    let dir = exe
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(to_clean_path)
+        .unwrap_or_else(|| to_clean_path(Path::new(ENGINE_DIR)));
 
-    if !file_name.to_ascii_lowercase().ends_with(".exe") {
-        let with_exe = format!("{}.exe", file_name);
-        let candidate2 = clean_dir.join(&with_exe);
-        if candidate2.is_file() {
-            return (to_clean_path(&candidate2), clean_dir);
-        }
-        return (clean_dir.join(with_exe), clean_dir);
-    }
-
-    (candidate1, clean_dir)
+    (exe, dir)
 }
 
 fn deserialize_engine_args<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -173,8 +145,8 @@ pub struct SprtConfig {
     pub enabled: bool,
     #[serde(default = "default_cutechess_path")]
     pub cutechess_path: String,
-    #[serde(default = "default_engine_name", alias = "engine_path", alias = "engine")]
-    pub engine_name: String,
+    #[serde(default = "default_engine_path", alias = "engine_name", alias = "engine")]
+    pub engine_path: String,
     #[serde(default = "default_engine_args", deserialize_with = "deserialize_engine_args")]
     pub engine_args: String,
     #[serde(default = "default_book_path")]
@@ -209,7 +181,7 @@ pub struct SprtConfig {
 
 impl SprtConfig {
     pub fn resolve_engine(&self) -> (PathBuf, PathBuf) {
-        resolve_engine_path(&self.engine_name)
+        resolve_engine_path(&self.engine_path)
     }
 }
 
@@ -218,7 +190,7 @@ impl Default for SprtConfig {
         Self {
             enabled: default_true(),
             cutechess_path: default_cutechess_path(),
-            engine_name: default_engine_name(),
+            engine_path: default_engine_path(),
             engine_args: default_engine_args(),
             book_path: default_book_path(),
             book_depth: default_book_depth(),
@@ -240,8 +212,8 @@ impl Default for SprtConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
-    #[serde(default = "default_engine_name", alias = "engine_name", alias = "engine_path", alias = "engine")]
-    pub name: String,
+    #[serde(default = "default_engine_path", alias = "name", alias = "engine_name", alias = "engine")]
+    pub engine_path: String,
     #[serde(
         default = "default_engine_args",
         alias = "engine_args",
@@ -258,8 +230,8 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
-            name: default_engine_name(),
-            args: "--mode bullet".to_string(),
+            engine_path: default_engine_path(),
+            args: "--mode blitz".to_string(),
             cutechess_path: default_cutechess_path(),
             book_path: default_book_path(),
         }
@@ -287,14 +259,14 @@ pub struct TrainerConfig {
 
 impl TrainerConfig {
     /// Propagates the unified top-level `engine` settings into both `sprt` and `spsa`
-    /// so users only configure engine name/flags/cutechess/book once.
+    /// so users only configure engine path/flags/cutechess/book once.
     pub fn apply_unified_engine(&mut self) {
-        self.sprt.engine_name = self.engine.name.clone();
+        self.sprt.engine_path = self.engine.engine_path.clone();
         self.sprt.engine_args = self.engine.args.clone();
         self.sprt.cutechess_path = self.engine.cutechess_path.clone();
         self.sprt.book_path = self.engine.book_path.clone();
 
-        self.spsa.engine_name = self.engine.name.clone();
+        self.spsa.engine_path = self.engine.engine_path.clone();
         self.spsa.engine_cli_flags = self.engine.args.clone();
         self.spsa.cutechess_path = self.engine.cutechess_path.clone();
         self.spsa.book_path = self.engine.book_path.clone();
@@ -355,8 +327,8 @@ save_interval: 10
 # Unified Engine & Match Runner Settings (Shared by SPRT & SPSA)
 # ==============================================================================
 engine:
-  name: "KittyEngineV5.exe" # Resolved automatically inside ./engine/
-  args: "--mode bullet"
+  engine_path: "C:/Users/evanh/works/software/cutechess/engines/KittyEngineV5_experimental/KittyEngineV5.exe"
+  args: "--mode blitz"
   cutechess_path: "C:/Users/evanh/works/software/cutechess/cutechess-cli.exe"
   book_path: "C:/Users/evanh/works/software/cutechess/book/book.bin"
 
@@ -394,13 +366,11 @@ spsa:
   resign_score: 500
   max_moves: 200
   sprt_elo0: 0.0
-  sprt_elo1: 20.0
-  sprt_alpha: 0.15
-  sprt_beta: 0.15
-  sprt_max_rounds: 50
+  sprt_elo1: 10.0
+  sprt_alpha: 0.05
+  sprt_beta: 0.10
+  sprt_max_rounds: 200
   verify_interval_iterations: 25
-  verify_win_rate_threshold: 0.58
-  verify_elo_threshold: 20.0
 "#;
 
 impl TrainerConfig {
@@ -503,7 +473,7 @@ mod tests {
     use crate::spsa::SpsaSettings;
 
     #[test]
-    fn test_resolve_engine_path_always_uses_engine_dir() {
+    fn test_resolve_engine_path_direct_and_parent_dir() {
         let tmp = std::env::temp_dir().join("kitty_trainer_engine_resolve_test");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
@@ -512,84 +482,51 @@ mod tests {
         let expected_exe = to_clean_path(&exe_file);
         let expected_dir = to_clean_path(&tmp);
 
-        // Bare name with .exe
+        // Full path with .exe -> returns binary and its parent directory
         assert_eq!(
-            resolve_engine_path_in_dir("KittyEngineV5.exe", &tmp),
+            resolve_engine_path(&exe_file.to_string_lossy()),
             (expected_exe.clone(), expected_dir.clone())
         );
 
-        // Bare name without .exe
+        // Full path without .exe -> appends .exe and returns parent directory
+        let without_exe = tmp.join("KittyEngineV5");
         assert_eq!(
-            resolve_engine_path_in_dir("KittyEngineV5", &tmp),
+            resolve_engine_path(&without_exe.to_string_lossy()),
             (expected_exe.clone(), expected_dir.clone())
         );
 
-        // Legacy relative / absolute paths still resolve under engine_dir
-        assert_eq!(
-            resolve_engine_path_in_dir(r"engine\KittyEngineV5.exe", &tmp),
-            (expected_exe.clone(), expected_dir.clone())
-        );
-        assert_eq!(
-            resolve_engine_path_in_dir(
-                "C:/Users/evanh/works/software/cutechess/engines/other/KittyEngineV5.exe",
-                &tmp
-            ),
-            (expected_exe.clone(), expected_dir.clone())
-        );
-
-        // Empty or "default" auto-detects in engine_dir
-        assert_eq!(
-            resolve_engine_path_in_dir("", &tmp),
-            (expected_exe.clone(), expected_dir.clone())
-        );
-        assert_eq!(
-            resolve_engine_path_in_dir("default", &tmp),
-            (expected_exe.clone(), expected_dir.clone())
-        );
-
-        // Missing explicit name does not silently fall back to another binary
-        let (missing_path, dir) = resolve_engine_path_in_dir("KittyEngineV6", &tmp);
-        assert_eq!(dir, expected_dir);
-        assert_eq!(missing_path, expected_dir.join("KittyEngineV6.exe"));
-        assert!(!missing_path.exists());
+        // Empty or "default" resolves to default experimental engine path
+        let (def_exe, def_dir) = resolve_engine_path("");
+        assert_eq!(def_exe, to_clean_path(Path::new(&default_engine_path())));
+        assert_eq!(def_dir, def_exe.parent().unwrap().to_path_buf());
 
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn test_unified_engine_name_deserialization() {
-        // YAML SprtConfig with engine_name
-        let sprt_new: SprtConfig = serde_yaml::from_str("engine_name: KittyEngineV6").unwrap();
-        assert_eq!(sprt_new.engine_name, "KittyEngineV6");
+    fn test_unified_engine_path_deserialization() {
+        // YAML SprtConfig with engine_path
+        let sprt_new: SprtConfig =
+            serde_yaml::from_str("engine_path: C:/engines/KittyEngineV6.exe").unwrap();
+        assert_eq!(sprt_new.engine_path, "C:/engines/KittyEngineV6.exe");
 
-        // YAML SprtConfig with legacy engine_path + engine_dir
-        let sprt_legacy: SprtConfig = serde_yaml::from_str(
-            "engine_path: C:/old/KittyEngineV5.exe\nengine_dir: old_dir\n",
-        )
-        .unwrap();
-        assert_eq!(sprt_legacy.engine_name, "C:/old/KittyEngineV5.exe");
+        // YAML SprtConfig with legacy engine_name alias
+        let sprt_legacy: SprtConfig = serde_yaml::from_str("engine_name: KittyEngineV5.exe").unwrap();
+        assert_eq!(sprt_legacy.engine_path, "KittyEngineV5.exe");
 
-        // JSON SpsaSettings with engine_name
+        // JSON SpsaSettings with engine_path
         let spsa_new: SpsaSettings =
-            serde_json::from_str(r#"{"engine_name": "KittyEngineV6.exe"}"#).unwrap();
-        assert_eq!(spsa_new.engine_name, "KittyEngineV6.exe");
+            serde_json::from_str(r#"{"engine_path": "C:/engines/KittyEngineV6.exe"}"#).unwrap();
+        assert_eq!(spsa_new.engine_path, "C:/engines/KittyEngineV6.exe");
 
-        // JSON SpsaSettings with legacy engine_path + engine_dir
-        let spsa_legacy: SpsaSettings = serde_json::from_str(
-            r#"{"engine_path": "engine\\KittyEngineV5.exe", "engine_dir": "engine"}"#,
-        )
-        .unwrap();
-        assert_eq!(spsa_legacy.engine_name, r"engine\KittyEngineV5.exe");
-
-        // Unified TrainerConfig propagates top-level `engine:` into both `sprt` and `spsa`
+        // Unified TrainerConfig propagates top-level `engine.engine_path` into both `sprt` and `spsa`
         let mut unified: TrainerConfig = serde_yaml::from_str(DEFAULT_CONFIG_YAML).unwrap();
         unified.apply_unified_engine();
-        assert_eq!(unified.sprt.engine_name, "KittyEngineV5.exe");
-        assert_eq!(unified.spsa.engine_name, "KittyEngineV5.exe");
-        assert_eq!(unified.sprt.engine_args, "--mode bullet");
-        assert_eq!(unified.spsa.engine_cli_flags, "--mode bullet");
+        assert_eq!(unified.sprt.engine_path, default_engine_path());
+        assert_eq!(unified.spsa.engine_path, default_engine_path());
+        assert_eq!(unified.sprt.engine_args, "--mode blitz");
+        assert_eq!(unified.spsa.engine_cli_flags, "--mode blitz");
         assert_eq!(unified.sprt.cutechess_path, unified.spsa.cutechess_path);
         assert_eq!(unified.sprt.book_path, unified.spsa.book_path);
-        assert_eq!(unified.spsa.games_per_iteration, 24);
     }
 }

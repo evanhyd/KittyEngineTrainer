@@ -2,6 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 use crate::config::{SprtConfig, SPRT_GAMES_PGN, SPRT_MATCH_LOG};
 
 /// Returns the current UTC timestamp formatted as YYYY-MM-DD HH:MM:SS UTC.
@@ -128,11 +130,11 @@ pub fn required_score_fraction(elo: f64) -> f64 {
 /// Evaluates whether an SPRT match is already mathematically decided against
 /// the H1 hypothesis (`elo1`) given `wins`, `losses`, `draws`, and `max_games`.
 ///
-/// - Returns `Some(SprtDecision::AcceptedH1)` only if the worst case (losing all
-///   remaining games) still achieves at least `elo1` Elo.
-/// - Returns `Some(SprtDecision::AcceptedH0)` if the best case (winning all
-///   remaining games) still cannot reach `elo1` Elo.
-/// - Returns `None` otherwise (including when `total < 20` or `remaining == 0`).
+/// - Returns `Some(SprtDecision::AcceptedH0)` immediately (for any `remaining > 0`)
+///   if the best case (winning all remaining games) still cannot reach `elo1` Elo.
+/// - Returns `Some(SprtDecision::AcceptedH1)` (when `total >= 20 && remaining > 0`)
+///   only if the worst case (losing all remaining games) still achieves at least `elo1` Elo.
+/// - Returns `None` otherwise.
 pub fn check_sprt_early_cutoff(
     wins: usize,
     losses: usize,
@@ -142,7 +144,7 @@ pub fn check_sprt_early_cutoff(
 ) -> Option<SprtDecision> {
     let total = wins + losses + draws;
     let remaining = max_games.saturating_sub(total);
-    if total < 20 || remaining == 0 {
+    if total == 0 || remaining == 0 {
         return None;
     }
 
@@ -150,10 +152,10 @@ pub fn check_sprt_early_cutoff(
     let required_score = required_score_fraction(elo1) * max_games as f64;
     let max_possible_score = current_score + remaining as f64;
 
-    if current_score >= required_score {
-        Some(SprtDecision::AcceptedH1)
-    } else if max_possible_score < required_score {
+    if max_possible_score < required_score {
         Some(SprtDecision::AcceptedH0)
+    } else if total >= 20 && current_score >= required_score {
+        Some(SprtDecision::AcceptedH1)
     } else {
         None
     }
@@ -205,7 +207,7 @@ pub fn run_sprt_match(
     if !engine_path.exists() {
         return Err(format!(
             "KittyEngine binary '{}' not found at: {}",
-            config.engine_name,
+            config.engine_path,
             engine_path.display()
         ));
     }
@@ -356,7 +358,15 @@ pub fn run_sprt_match(
 
     let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn Cutechess: {}", e))?;
     let stdout = child.stdout.take().ok_or("Failed to capture Cutechess stdout")?;
-    let reader = BufReader::new(stdout);
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
 
     let mut wins = 0usize;
     let mut losses = 0usize;
@@ -369,11 +379,19 @@ pub fn run_sprt_match(
     let mut ubound = None;
     let mut explicit_decision = None;
     let mut early_cutoff = false;
+    let mut interrupted = false;
 
-    for line_res in reader.lines() {
-        let line = match line_res {
+    loop {
+        if crate::signal::is_stop_requested() {
+            interrupted = true;
+            let _ = child.kill();
+            break;
+        }
+
+        let line = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(l) => l,
-            Err(_) => break,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
 
         if line.contains("Error:") {
@@ -495,6 +513,10 @@ pub fn run_sprt_match(
     }
 
     let status = child.wait().map_err(|e| format!("Cutechess process wait error: {}", e))?;
+    if interrupted || crate::signal::is_stop_requested() {
+        println!("\r{} | 🛑 INTERRUPTED ({}g){: <40}", label, total_games, "");
+        return Err("SPRT match interrupted by user stop signal".to_string());
+    }
     if !status.success() && explicit_decision.is_none() {
         eprintln!("\n[sprt] Warning: Cutechess exited with status: {}", status);
     }

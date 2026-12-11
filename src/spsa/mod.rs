@@ -13,10 +13,10 @@ use params::{
     ParamType, SEARCH_PARAMS,
 };
 use optimizer::SpsaOptimizer;
-use runner::{CutechessRunner, CutechessRunnerConfig, SprtDecisionType};
+use runner::{CutechessRunner, CutechessRunnerConfig, SprtDecisionType, should_promote_spsa};
 use deployer::Deployer;
 
-use crate::config::{default_engine_name, resolve_engine_path, ENGINE_SEARCH_CONFIG_FILE};
+use crate::config::{default_engine_path, resolve_engine_path};
 
 fn default_cutechess_path() -> String {
     "C:/Users/evanh/works/software/cutechess/cutechess-cli.exe".to_string()
@@ -61,33 +61,27 @@ fn default_sprt_elo0() -> f64 {
     0.0
 }
 fn default_sprt_elo1() -> f64 {
-    20.0
+    10.0
 }
 fn default_sprt_alpha() -> f64 {
-    0.15
+    0.05
 }
 fn default_sprt_beta() -> f64 {
-    0.15
+    0.10
 }
 fn default_sprt_max_rounds() -> usize {
-    50
+    200
 }
 fn default_verify_interval() -> usize {
     25
-}
-fn default_verify_win_rate() -> f64 {
-    0.58
-}
-fn default_verify_elo() -> f64 {
-    20.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpsaSettings {
     #[serde(default = "default_cutechess_path")]
     pub cutechess_path: String,
-    #[serde(default = "default_engine_name", alias = "engine_path", alias = "engine")]
-    pub engine_name: String,
+    #[serde(default = "default_engine_path", alias = "engine_name", alias = "engine")]
+    pub engine_path: String,
     #[serde(default = "default_engine_cli_flags")]
     pub engine_cli_flags: String,
     #[serde(default = "default_book_path")]
@@ -124,17 +118,13 @@ pub struct SpsaSettings {
     pub sprt_max_rounds: usize,
     #[serde(default = "default_verify_interval")]
     pub verify_interval_iterations: usize,
-    #[serde(default = "default_verify_win_rate")]
-    pub verify_win_rate_threshold: f64,
-    #[serde(default = "default_verify_elo")]
-    pub verify_elo_threshold: f64,
 }
 
 impl Default for SpsaSettings {
     fn default() -> Self {
         Self {
             cutechess_path: default_cutechess_path(),
-            engine_name: default_engine_name(),
+            engine_path: default_engine_path(),
             engine_cli_flags: default_engine_cli_flags(),
             book_path: default_book_path(),
             time_control: default_tc(),
@@ -153,15 +143,13 @@ impl Default for SpsaSettings {
             sprt_beta: default_sprt_beta(),
             sprt_max_rounds: default_sprt_max_rounds(),
             verify_interval_iterations: default_verify_interval(),
-            verify_win_rate_threshold: default_verify_win_rate(),
-            verify_elo_threshold: default_verify_elo(),
         }
     }
 }
 
 impl SpsaSettings {
     pub fn resolve_engine(&self) -> (PathBuf, PathBuf) {
-        resolve_engine_path(&self.engine_name)
+        resolve_engine_path(&self.engine_path)
     }
 
     pub fn load_or_default() -> Self {
@@ -212,7 +200,7 @@ impl SPSATuner {
         let runner_cfg = CutechessRunnerConfig {
             cutechess_path: PathBuf::from(&settings.cutechess_path),
             engine_path,
-            engine_dir,
+            engine_dir: engine_dir.clone(),
             engine_cli_args: cli_args,
             book_path: PathBuf::from(&settings.book_path),
             book_depth: settings.book_depth,
@@ -227,10 +215,10 @@ impl SPSATuner {
         };
 
         let runner = CutechessRunner::new(runner_cfg);
-        let engine_config_path = PathBuf::from(ENGINE_SEARCH_CONFIG_FILE);
+        let engine_config_path = engine_dir.join("search_config.yaml");
         let deployer = Deployer::new(&engine_config_path, &history_dir);
 
-        // Load initial theta from engine/search_config.yaml
+        // Load initial theta from search_config.yaml in the engine's directory
         let initial_cfg = load_config_yaml(&engine_config_path).unwrap_or_default();
 
         let state_path = state_dir.join("spsa_state.json");
@@ -268,7 +256,7 @@ impl SPSATuner {
         // 2. Run match between Theta+ and Theta-
         let pgn_file = self.logs_dir.join(format!("iter_{}_plus_vs_minus.pgn", k + 1));
         let label = format!("SPSA #{}", k + 1);
-        let match_res = self.runner.run_spsa_match(
+        let Some(match_res) = self.runner.run_spsa_match(
             &label,
             "Theta_Plus",
             &plus_yaml,
@@ -276,31 +264,25 @@ impl SPSATuner {
             &minus_yaml,
             self.settings.games_per_iteration,
             Some(&pgn_file),
-        )?;
+        )? else {
+            println!("🛑 Interrupted mid-batch (SPSA #{} discarded; will restart #{} on next run).", k + 1, k + 1);
+            return Ok(());
+        };
 
-        // 3. Update parameters
+        // 3. Update parameters (only reached if batch completed cleanly without interruption)
         self.optimizer.update(&deltas, match_res.score_diff, match_res.total_games, match_res.elo_diff);
 
         // 4. Save current theta
         let current_theta_path = self.state_dir.join("current_theta.yaml");
         let _ = write_search_config(&self.optimizer.theta, &current_theta_path);
 
-        // 5. Verification check
-        let deployed_theta = self.deployer.get_deployed_config();
-        let win_rate = if match_res.total_games > 0 {
-            match_res.score / (match_res.total_games as f64)
-        } else {
-            0.5
-        };
-        let top_rate = win_rate.max(1.0 - win_rate);
-        let elo_gain = match_res.elo_diff.abs();
-
-        let should_verify = (k + 1) % self.settings.verify_interval_iterations == 0
-            || (match_res.total_games > 0
-                && (elo_gain >= self.settings.verify_elo_threshold
-                    || top_rate >= self.settings.verify_win_rate_threshold));
+        // 5. Periodic SPRT verification (only every `verify_interval_iterations` so SPSA
+        // accumulates meaningful gradient steps instead of re-testing noisy single-batch spikes)
+        let should_verify = self.settings.verify_interval_iterations > 0
+            && (k + 1).is_multiple_of(self.settings.verify_interval_iterations);
 
         if should_verify {
+            let deployed_theta = self.deployer.get_deployed_config();
             let diffs = self.deployer.get_parameter_diff(&deployed_theta, &self.optimizer.theta);
             if !diffs.is_empty() {
                 self.verify_and_deploy_if_better(&deployed_theta)?;
@@ -325,7 +307,7 @@ impl SPSATuner {
         write_search_config(deployed_theta, &base_yaml)?;
 
         let sprt_pgn = self.logs_dir.join(format!("sprt_verify_iter_{}.pgn", self.optimizer.iteration));
-        let result = self.runner.run_sprt_verification(
+        let Some(result) = self.runner.run_sprt_verification(
             "Candidate_SPSA",
             &cand_yaml,
             "Deployed_Baseline",
@@ -336,18 +318,12 @@ impl SPSATuner {
             self.settings.sprt_beta,
             self.settings.sprt_max_rounds,
             Some(&sprt_pgn),
-        )?;
-
-        let is_promoted = match result.decision {
-            SprtDecisionType::AcceptedH1 => true,
-            SprtDecisionType::AcceptedH0 => false,
-            SprtDecisionType::Inconclusive => {
-                result.total_games > 0
-                    && result.wins > result.losses
-                    && result.elo_diff >= self.settings.sprt_elo1
-                    && result.llr > 0.0
-            }
+        )? else {
+            println!("  🛑 SPRT verification interrupted; retaining current search_config.yaml.");
+            return Ok(false);
         };
+
+        let is_promoted = should_promote_spsa(&result, self.settings.sprt_elo1);
 
         let verdict_icon = if is_promoted { "🏆" } else { "🛡️" };
         let verdict_label = match result.decision {
@@ -383,12 +359,15 @@ impl SPSATuner {
         }
     }
 
-    pub fn run_loop(&mut self, max_iterations: usize) {
+    pub fn run_loop(&mut self, max_iterations: Option<usize>) {
+        let iter_range = match max_iterations {
+            Some(max_it) => format!("{}..{}", self.optimizer.iteration + 1, max_it),
+            None => format!("{}..∞", self.optimizer.iteration + 1),
+        };
         println!("================================================================================");
         println!(
-            "SPSA Tuner | Iter {}..{} ({}g) | Batch {} | TC {} | {}t",
-            self.optimizer.iteration + 1,
-            max_iterations,
+            "SPSA Tuner | Iter {} ({}g) | Batch {} | TC {} | {}t",
+            iter_range,
             self.optimizer.total_games,
             self.settings.games_per_iteration,
             self.runner.config.time_control,
@@ -405,12 +384,12 @@ impl SPSATuner {
         );
         println!("================================================================================");
 
+        crate::signal::clear_stop_files();
         crate::signal::init();
 
-        while self.optimizer.iteration < max_iterations {
+        while max_iterations.is_none_or(|max_it| self.optimizer.iteration < max_it) {
             if crate::signal::is_stop_requested() {
-                println!("\n🛑 Graceful SPSA stop requested. Saving state...");
-                let _ = self.optimizer.save_state();
+                println!("\n🛑 Graceful SPSA stop requested.");
                 break;
             }
 
@@ -420,7 +399,9 @@ impl SPSATuner {
             }
         }
 
-        println!("\nSPSA Tuner stopped. State cleanly saved at iteration {}.", self.optimizer.iteration);
+        crate::signal::clear_stop_files();
+        println!("\nSPSA Tuner stopped cleanly at completed iteration {} (next run starts #{}).",
+            self.optimizer.iteration, self.optimizer.iteration + 1);
     }
 
     pub fn status(&self) {
@@ -429,7 +410,6 @@ impl SPSATuner {
         println!("================================================================================");
         println!("  Current Iteration : {}", self.optimizer.iteration);
         println!("  Total Games Played: {}", self.optimizer.total_games);
-        println!("  Engine Name       : {}", self.settings.engine_name);
         println!("  Engine Binary     : {}", self.runner.config.engine_path.display());
         println!("  Engine Directory  : {}", self.runner.config.engine_dir.display());
         println!("  Engine CLI Args   : {:?}", self.runner.config.engine_cli_args);
@@ -463,12 +443,12 @@ impl SPSATuner {
             println!("{:<36} | {:<12} | {:<10} | {:<10} | {:<8} | {:<6}", k, cur_str, cur_disc, dep_disc, status, tuning);
         }
 
-        if self.deployer.deploy_log_path.exists() {
-            if let Ok(log_text) = fs::read_to_string(&self.deployer.deploy_log_path) {
-                let lines: Vec<&str> = log_text.lines().collect();
-                let tail = if lines.len() > 15 { &lines[lines.len() - 15..] } else { &lines[..] };
-                println!("\nRecent Deployments:\n{}", tail.join("\n"));
-            }
+        if self.deployer.deploy_log_path.exists()
+            && let Ok(log_text) = fs::read_to_string(&self.deployer.deploy_log_path)
+        {
+            let lines: Vec<&str> = log_text.lines().collect();
+            let tail = if lines.len() > 15 { &lines[lines.len() - 15..] } else { &lines[..] };
+            println!("\nRecent Deployments:\n{}", tail.join("\n"));
         }
     }
 
@@ -495,11 +475,11 @@ impl SPSATuner {
             print!("Are you sure you want to reset SPSA state to {}? [y/N]: ", self.deployer.engine_config_path.display());
             let _ = std::io::Write::flush(&mut std::io::stdout());
             let mut input = String::new();
-            if std::io::stdin().read_line(&mut input).is_ok() {
-                if !input.trim().eq_ignore_ascii_case("y") {
-                    println!("Reset aborted.");
-                    return Ok(());
-                }
+            if std::io::stdin().read_line(&mut input).is_ok()
+                && !input.trim().eq_ignore_ascii_case("y")
+            {
+                println!("Reset aborted.");
+                return Ok(());
             }
         }
 
@@ -527,14 +507,14 @@ pub fn run_spsa_cli(args: &[String]) {
 
     match subcmd {
         "run" => {
-            let mut iterations = 1000;
+            let mut iterations: Option<usize> = None;
             let mut games = None;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "--iterations" | "-i" => {
                         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
-                            iterations = v;
+                            iterations = Some(v);
                             i += 1;
                         }
                     }

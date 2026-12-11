@@ -2,6 +2,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -38,11 +40,30 @@ pub struct SprtResult {
     pub elo_error: f64,
 }
 
+use crate::config::to_clean_path;
 use crate::sprt::{self, SprtDecision};
 
 /// Minimum score fraction in (0, 1) required to achieve `elo` Elo difference.
+#[cfg(test)]
 pub fn required_score_fraction(elo: f64) -> f64 {
     sprt::required_score_fraction(elo)
+}
+
+/// Evaluates whether an SPSA SPRT verification result qualifies for promotion.
+/// Trusts SPRT `AcceptedH1` directly (controlled by `sprt_alpha`/`sprt_beta`),
+/// never promotes on `AcceptedH0`, and promotes `Inconclusive` only if it meets
+/// the `elo1` target with positive LLR and net wins.
+pub fn should_promote_spsa(result: &SprtResult, elo1: f64) -> bool {
+    if result.total_games == 0 {
+        return false;
+    }
+    match result.decision {
+        SprtDecisionType::AcceptedH1 => true,
+        SprtDecisionType::AcceptedH0 => false,
+        SprtDecisionType::Inconclusive => {
+            result.wins > result.losses && result.elo_diff >= elo1 && result.llr > 0.0
+        }
+    }
 }
 
 /// Evaluates whether an SPRT match is already mathematically decided against
@@ -59,21 +80,6 @@ pub fn check_sprt_early_cutoff(
         SprtDecision::AcceptedH0 => SprtDecisionType::AcceptedH0,
         SprtDecision::Inconclusive => SprtDecisionType::Inconclusive,
     })
-}
-
-fn to_clean_path<P: AsRef<Path>>(p: P) -> PathBuf {
-    let p = p.as_ref();
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(p)
-    };
-    let s = abs.to_string_lossy();
-    if let Some(stripped) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
-    } else {
-        abs
-    }
 }
 
 pub struct CutechessRunnerConfig {
@@ -125,6 +131,8 @@ impl CutechessRunner {
     }
 
     /// Runs an SPSA gradient match between Theta+ and Theta- in paired games.
+    /// Returns `Ok(None)` if interrupted by a stop signal so the partial batch is discarded.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_spsa_match(
         &self,
         label: &str,
@@ -134,7 +142,7 @@ impl CutechessRunner {
         config_minus_path: &Path,
         total_games: usize,
         pgn_path: Option<&Path>,
-    ) -> Result<MatchResult, String> {
+    ) -> Result<Option<MatchResult>, String> {
         let rounds = 1.max(total_games / 2);
 
         if !self.config.engine_path.exists() {
@@ -196,20 +204,37 @@ impl CutechessRunner {
 
         let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn Cutechess: {}", e))?;
         let stdout = child.stdout.take().ok_or("Failed to capture Cutechess stdout")?;
-        let reader = BufReader::new(stdout);
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
 
         let mut wins = 0usize;
         let mut losses = 0usize;
         let mut draws = 0usize;
         let mut elo_diff = 0.0f64;
         let mut elo_error = 0.0f64;
+        let mut interrupted = false;
+        let mut early_cutoff = false;
 
         let score_prefix = format!("Score of {} vs {}:", name_plus, name_minus);
 
-        for line_res in reader.lines() {
-            let line = match line_res {
+        loop {
+            if crate::signal::is_stop_requested() {
+                interrupted = true;
+                let _ = child.kill();
+                break;
+            }
+
+            let line = match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(l) => l,
-                Err(_) => break,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
             };
 
             let mut updated = false;
@@ -276,6 +301,7 @@ impl CutechessRunner {
                         label, total, total_games, wins, losses, draws, pct, elo_diff, elo_error
                     );
                     let _ = std::io::stdout().flush();
+                    early_cutoff = true;
                     let _ = child.kill();
                     break;
                 }
@@ -285,11 +311,22 @@ impl CutechessRunner {
         let status = child.wait().map_err(|e| format!("Cutechess process wait error: {}", e))?;
         println!();
 
+        if interrupted || crate::signal::is_stop_requested() {
+            return Ok(None);
+        }
+
         let total = wins + losses + draws;
         if total == 0 {
             return Err(format!(
                 "Cutechess exited with status {} and 0 games played. Check Cutechess path and configuration.",
                 status
+            ));
+        }
+
+        if !early_cutoff && total < total_games && !status.success() {
+            return Err(format!(
+                "Cutechess aborted mid-batch ({}/{} games, status {}); discarding partial batch.",
+                total, total_games, status
             ));
         }
 
@@ -300,7 +337,7 @@ impl CutechessRunner {
             0.0
         };
 
-        Ok(MatchResult {
+        Ok(Some(MatchResult {
             wins,
             losses,
             draws,
@@ -309,10 +346,12 @@ impl CutechessRunner {
             score_diff,
             elo_diff,
             elo_error,
-        })
+        }))
     }
 
     /// Runs an SPRT match to determine whether candidate is statistically better than baseline.
+    /// Returns `Ok(None)` if interrupted by a stop signal so no partial verification promotes.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_sprt_verification(
         &self,
         candidate_name: &str,
@@ -325,7 +364,7 @@ impl CutechessRunner {
         beta: f64,
         max_rounds: usize,
         pgn_path: Option<&Path>,
-    ) -> Result<SprtResult, String> {
+    ) -> Result<Option<SprtResult>, String> {
         if !self.config.engine_path.exists() {
             return Err(format!(
                 "KittyEngine binary not found at: {}",
@@ -390,7 +429,15 @@ impl CutechessRunner {
 
         let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn Cutechess: {}", e))?;
         let stdout = child.stdout.take().ok_or("Failed to capture Cutechess stdout")?;
-        let reader = BufReader::new(stdout);
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
 
         let mut wins = 0usize;
         let mut losses = 0usize;
@@ -401,13 +448,21 @@ impl CutechessRunner {
         let mut elo_diff = 0.0f64;
         let mut elo_error = 0.0f64;
         let mut explicit_decision = None;
+        let mut interrupted = false;
 
         let score_prefix = format!("Score of {} vs {}:", candidate_name, baseline_name);
 
-        for line_res in reader.lines() {
-            let line = match line_res {
+        loop {
+            if crate::signal::is_stop_requested() {
+                interrupted = true;
+                let _ = child.kill();
+                break;
+            }
+
+            let line = match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(l) => l,
-                Err(_) => break,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
             };
 
             if line.contains("Error:") {
@@ -499,7 +554,9 @@ impl CutechessRunner {
                 );
                 let _ = std::io::stdout().flush();
 
-                // Early Mathematical Cutoff respecting configured Elo demand (elo1):
+                // Early Mathematical Cutoff:
+                // - Cut off immediately on AcceptedH0 if impossible to reach elo1 even winning all remaining games.
+                // - Cut off on AcceptedH1 only if worst-case losing all remaining games still achieves >= elo1.
                 let max_games = max_rounds * 2;
                 if line.contains("SPRT:")
                     && let Some(cutoff_decision) = check_sprt_early_cutoff(wins, losses, draws, max_games, elo1)
@@ -514,6 +571,10 @@ impl CutechessRunner {
         let status = child.wait().map_err(|e| format!("Cutechess process wait error: {}", e))?;
         print!("\r{: <96}\r", "");
         let _ = std::io::stdout().flush();
+
+        if interrupted || crate::signal::is_stop_requested() {
+            return Ok(None);
+        }
 
         let total = wins + losses + draws;
         if total == 0 {
@@ -533,7 +594,7 @@ impl CutechessRunner {
             SprtDecisionType::Inconclusive
         };
 
-        Ok(SprtResult {
+        Ok(Some(SprtResult {
             decision,
             wins,
             losses,
@@ -544,7 +605,7 @@ impl CutechessRunner {
             ubound,
             elo_diff,
             elo_error,
-        })
+        }))
     }
 }
 
@@ -585,7 +646,60 @@ mod tests {
             Some(SprtDecisionType::AcceptedH1)
         );
 
+        // Immediate reject even before 20 games if impossible to reach elo1
+        assert_eq!(
+            check_sprt_early_cutoff(0, 10, 5, 24, 20.0),
+            Some(SprtDecisionType::AcceptedH0)
+        );
+
         // Finished match (remaining == 0) does not trigger early cutoff
         assert_eq!(check_sprt_early_cutoff(3, 2, 19, 24, 20.0), None);
+    }
+
+    #[test]
+    fn test_spsa_promotion_policy() {
+        // AcceptedH1 from SPRT promotes directly
+        let accepted_h1 = SprtResult {
+            decision: SprtDecisionType::AcceptedH1,
+            wins: 45,
+            losses: 28,
+            draws: 127,
+            total_games: 200,
+            llr: 2.95,
+            lbound: -2.25,
+            ubound: 2.89,
+            elo_diff: 29.7,
+            elo_error: 29.8,
+        };
+        assert!(should_promote_spsa(&accepted_h1, 10.0));
+
+        // Inconclusive meeting elo1 with positive LLR and wins > losses promotes
+        let solid_inc = SprtResult {
+            decision: SprtDecisionType::Inconclusive,
+            wins: 60,
+            losses: 45,
+            draws: 295,
+            total_games: 400,
+            llr: 1.4,
+            lbound: -2.25,
+            ubound: 2.89,
+            elo_diff: 13.0,
+            elo_error: 18.0,
+        };
+        assert!(should_promote_spsa(&solid_inc, 10.0));
+
+        // Inconclusive below elo1 does not promote
+        let weak_inc = SprtResult {
+            elo_diff: 8.5,
+            ..solid_inc.clone()
+        };
+        assert!(!should_promote_spsa(&weak_inc, 10.0));
+
+        // AcceptedH0 never promotes
+        let rejected = SprtResult {
+            decision: SprtDecisionType::AcceptedH0,
+            ..accepted_h1
+        };
+        assert!(!should_promote_spsa(&rejected, 10.0));
     }
 }

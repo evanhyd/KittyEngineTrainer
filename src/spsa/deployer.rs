@@ -26,10 +26,10 @@ impl Deployer {
     }
 
     pub fn get_deployed_config(&self) -> HashMap<String, f64> {
-        if self.engine_config_path.exists() {
-            if let Ok(map) = load_config_yaml(&self.engine_config_path) {
-                return map;
-            }
+        if self.engine_config_path.exists()
+            && let Ok(map) = load_config_yaml(&self.engine_config_path)
+        {
+            return map;
         }
         HashMap::new()
     }

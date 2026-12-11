@@ -35,7 +35,7 @@ use bulletformat::ChessBoard;
 
 use inputs::{KittyHalfKAHM, TotalPieceCount};
 use config::{
-    TrainerConfig, CHAMPION_FILE, DATA_DIR, ENGINE_WEIGHTS_FILE,
+    TrainerConfig, CHAMPION_FILE, DATA_DIR,
     INPUT_SIZE, NUM_KING_BUCKETS, ACCUM_SIZE, PAIRWISE_SIZE, HIDDEN1_SIZE, HIDDEN2_SIZE, NUM_OUTPUT_BUCKETS, CHECKPOINT_SIZE,
 };
 
@@ -279,11 +279,11 @@ fn run_status() {
     println!("  - Checkpoint Save:     Every {} superbatch(es) (permanent playtest export)", cfg.save_interval);
     println!();
     println!("⚔️ SPRT VERIFICATION SETTINGS:");
-    let (resolved_engine, _) = cfg.sprt.resolve_engine();
+    let (resolved_engine, resolved_engine_dir) = cfg.sprt.resolve_engine();
     println!("  - SPRT Enabled:        {}", cfg.sprt.enabled);
     println!("  - Cutechess CLI:       {}", cfg.sprt.cutechess_path);
-    println!("  - Engine Name:         {}", cfg.sprt.engine_name);
     println!("  - Engine Executable:   {}", resolved_engine.display());
+    println!("  - Engine Directory:    {}", resolved_engine_dir.display());
     if !cfg.sprt.engine_args.is_empty() {
         println!("  - Engine Arguments:    {}", cfg.sprt.engine_args);
     }
@@ -496,17 +496,16 @@ pub fn prune_outdated_checkpoints(keep_step: usize) {
 
             // Check for checkpoint directories: kitty_bullet_screlu-<step>
             if path.is_dir() {
-                if let Some(step_str) = name.strip_prefix("kitty_bullet_screlu-") {
-                    if let Ok(step) = step_str.parse::<usize>() {
-                        if step < keep_step {
-                            let dir_size: u64 = fs::read_dir(&path)
-                                .map(|dir| dir.flatten().map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum())
-                                .unwrap_or(0);
-                            if fs::remove_dir_all(&path).is_ok() {
-                                deleted_dirs += 1;
-                                freed_bytes += dir_size;
-                            }
-                        }
+                if let Some(step_str) = name.strip_prefix("kitty_bullet_screlu-")
+                    && let Ok(step) = step_str.parse::<usize>()
+                    && step < keep_step
+                {
+                    let dir_size: u64 = fs::read_dir(&path)
+                        .map(|dir| dir.flatten().map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum())
+                        .unwrap_or(0);
+                    if fs::remove_dir_all(&path).is_ok() {
+                        deleted_dirs += 1;
+                        freed_bytes += dir_size;
                     }
                 }
             } else if path.is_file() {
@@ -519,13 +518,13 @@ pub fn prune_outdated_checkpoints(keep_step: usize) {
                     None
                 };
 
-                if let Some(step) = step_opt {
-                    if step < keep_step {
-                        let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
-                        if fs::remove_file(&path).is_ok() {
-                            deleted_files += 1;
-                            freed_bytes += file_size;
-                        }
+                if let Some(step) = step_opt
+                    && step < keep_step
+                {
+                    let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
+                    if fs::remove_file(&path).is_ok() {
+                        deleted_files += 1;
+                        freed_bytes += file_size;
                     }
                 }
             }
@@ -712,7 +711,7 @@ fn run_train(args: &[String]) {
 
     let train_files = data_files.clone();
 
-    let is_sfbinpack = train_files.first().map_or(false, |p| convert::is_sfbinpack_file(p));
+    let is_sfbinpack = train_files.first().is_some_and(|p| convert::is_sfbinpack_file(p));
 
     let total_positions: usize = if is_sfbinpack {
         let total_bytes: u64 = train_files.iter().map(|f| fs::metadata(f).map(|m| m.len()).unwrap_or(0)).sum();
@@ -870,10 +869,12 @@ fn run_train(args: &[String]) {
         train_files.len(), total_pos_str, batch_size, batches_per_superbatch, positions_per_superbatch as f64 / 1_000_000.0);
     println!("  Train: SB {}..{} | LR {:.6}->{:.6} | WDL {:.2} | Verify every {} sb",
         start_superbatch, superbatches, max_lr, min_lr, wdl_val, save_interval);
+    let (resolved_engine_exe, resolved_engine_dir) = cfg.sprt.resolve_engine();
+    let engine_weights_path = resolved_engine_dir.join("weights.bin");
     if cfg.sprt.enabled {
         println!("  SPRT:  TC {} | {}t | max {}g | Elo [{:.1}, {:.1}] | Engine: {}",
             cfg.sprt.time_control, cfg.sprt.concurrency, cfg.sprt.max_rounds * 2,
-            cfg.sprt.elo0, cfg.sprt.elo1, cfg.sprt.engine_name);
+            cfg.sprt.elo0, cfg.sprt.elo1, resolved_engine_exe.display());
     } else {
         println!("  SPRT:  Disabled");
     }
@@ -929,7 +930,7 @@ fn run_train(args: &[String]) {
         }
 
         // Run 1 superbatch at a time so stop requests take effect immediately after the active superbatch
-        let is_interval_step = (current_step % save_interval == 0) || (current_step == superbatches);
+        let is_interval_step = current_step.is_multiple_of(save_interval) || (current_step == superbatches);
         let next_verify_step = ((((current_step - 1) / save_interval) + 1) * save_interval).min(superbatches);
 
         let steps = TrainingSteps {
@@ -1015,12 +1016,11 @@ fn run_train(args: &[String]) {
                     // SPRT Promotion Policy: SPRT is the EXCLUSIVE gate for champion promotion
                     let sync_champion_weights = |src: &str| {
                         let _ = fs::copy(src, CHAMPION_FILE);
-                        let engine_weights = Path::new(ENGINE_WEIGHTS_FILE);
-                        if let Some(parent) = engine_weights.parent() {
+                        if let Some(parent) = engine_weights_path.parent() {
                             let _ = fs::create_dir_all(parent);
                         }
-                        if let Err(e) = fs::copy(src, engine_weights) {
-                            eprintln!("⚠️ Failed to sync champion weights to {}: {}", ENGINE_WEIGHTS_FILE, e);
+                        if let Err(e) = fs::copy(src, &engine_weights_path) {
+                            eprintln!("⚠️ Failed to sync champion weights to {}: {}", engine_weights_path.display(), e);
                         }
                     };
                     let champion_file = Path::new(CHAMPION_FILE);
@@ -1477,7 +1477,7 @@ fn run_dead_neurons(args: &[String]) {
         }
     }
 
-    accum_rates.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    accum_rates.sort_by(f64::total_cmp);
     let accum_avg_rate: f64 = accum_rates.iter().sum::<f64>() / n as f64;
     let accum_median_rate = accum_rates[n / 2];
     let accum_min_rate = accum_rates[0];
@@ -1486,12 +1486,12 @@ fn run_dead_neurons(args: &[String]) {
     let l1_total = num_buckets * h1_n;
     let l1_dead = diag.l1.neurons.iter().filter(|x| x.fires == 0).count();
     let mut l1_rates: Vec<f64> = diag.l1.neurons.iter().map(|x| x.firing_rate()).collect();
-    l1_rates.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    l1_rates.sort_by(f64::total_cmp);
 
     let l2_total = num_buckets * h2_n;
     let l2_dead = diag.l2.neurons.iter().filter(|x| x.fires == 0).count();
     let mut l2_rates: Vec<f64> = diag.l2.neurons.iter().map(|x| x.firing_rate()).collect();
-    l2_rates.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    l2_rates.sort_by(f64::total_cmp);
 
     println!("--------------------------------------------------------------------------------");
     println!("{:<24} | {:>7} | {:>10} | {:>6} | {:<32}",

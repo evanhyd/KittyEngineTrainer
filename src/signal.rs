@@ -15,9 +15,8 @@ mod imp {
                 std::process::exit(1);
             }
             eprintln!("\n🛑 [STOP SIGNAL DETECTED: Ctrl+C]");
-            eprintln!("   Graceful shutdown initiated! Completing the active superbatch and cleanly flushing");
-            eprintln!("   verified weights to prevent file corruption.");
-            eprintln!("   (Press Ctrl+C again if you wish to force immediate termination)\n");
+            eprintln!("   Graceful shutdown initiated (discarding incomplete work to prevent corruption).");
+            eprintln!("   (Press Ctrl+C again to force immediate termination)\n");
             STOP_FLAG.store(true, Ordering::SeqCst);
             1 // 1 tells Windows the signal was handled; do NOT terminate process abruptly
         } else {
@@ -68,28 +67,31 @@ mod imp {
 pub const STOP_TRIGGER_FILE: &str = "checkpoints/stop";
 pub const STOP_FLAG_FILE: &str = "stop.flag";
 
-/// Initializes the manual stop signal system:
+/// Initializes the manual stop signal system (idempotent):
 /// 1. Installs OS console control handlers (Ctrl+C, Ctrl+Break, Close window).
 /// 2. Spawns an interactive stdin listener thread detecting `stop`, `quit`, `exit`, or `q`.
 pub fn init() {
-    imp::init_ctrl_handler();
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        imp::init_ctrl_handler();
 
-    // Stdin listener thread for interactive CLI usage
-    std::thread::spawn(move || {
-        use std::io::BufRead;
-        let stdin = std::io::stdin();
-        let mut reader = stdin.lock();
-        let mut line = String::new();
-        while reader.read_line(&mut line).is_ok() {
-            let trimmed = line.trim().to_lowercase();
-            if trimmed == "stop" || trimmed == "quit" || trimmed == "exit" || trimmed == "q" {
-                println!("\n🛑 [STOP COMMAND RECEIVED: '{}']", trimmed);
-                println!("   Graceful shutdown initiated! Completing the active superbatch and cleanly flushing weights...");
-                imp::request_stop();
-                break;
+        // Stdin listener thread for interactive CLI usage
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let stdin = std::io::stdin();
+            let mut reader = stdin.lock();
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok() {
+                let trimmed = line.trim().to_lowercase();
+                if trimmed == "stop" || trimmed == "quit" || trimmed == "exit" || trimmed == "q" {
+                    println!("\n🛑 [STOP COMMAND RECEIVED: '{}']", trimmed);
+                    println!("   Graceful shutdown initiated...");
+                    imp::request_stop();
+                    break;
+                }
+                line.clear();
             }
-            line.clear();
-        }
+        });
     });
 }
 

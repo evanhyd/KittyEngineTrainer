@@ -32,8 +32,8 @@ save_interval: 5
 # Unified Engine & Match Runner Settings (Shared by SPRT & SPSA)
 # ==============================================================================
 engine:
-  name: "KittyEngineV5.exe" # Resolved automatically inside ./engine/
-  args: "--mode bullet"
+  engine_path: "C:/Users/evanh/works/software/cutechess/engines/KittyEngineV5_experimental/KittyEngineV5.exe"
+  args: "--mode blitz"
   cutechess_path: "C:/Users/evanh/works/software/cutechess/cutechess-cli.exe"
   book_path: "C:/Users/evanh/works/software/cutechess/book/book.bin"
 
@@ -42,12 +42,12 @@ engine:
 # ==============================================================================
 sprt:
   enabled: true
-  book_depth: 1
-  time_control: "8+0.1"
-  concurrency: 12
+  book_depth: 3
+  time_control: "8+1.0"
+  concurrency: 10
   max_rounds: 60
   elo0: 0.0
-  elo1: 15.0
+  elo1: 8.0
   alpha: 0.05
   beta: 0.15
   draw_movenumber: 40
@@ -60,9 +60,9 @@ sprt:
 # SPSA (Simultaneous Perturbation Stochastic Approximation) Search Tuner
 # ==============================================================================
 spsa:
-  time_control: "10+1"
-  concurrency: 12
-  games_per_iteration: 24
+  time_control: "10+0.1"
+  concurrency: 10
+  games_per_iteration: 30
   book_depth: 3
   draw_movenumber: 40
   draw_movecount: 20
@@ -71,10 +71,10 @@ spsa:
   resign_score: 500
   max_moves: 200
   sprt_elo0: 0.0
-  sprt_elo1: 20.0
-  sprt_alpha: 0.15
-  sprt_beta: 0.15
-  sprt_max_rounds: 50
+  sprt_elo1: 10.0
+  sprt_alpha: 0.05
+  sprt_beta: 0.10
+  sprt_max_rounds: 100
   verify_interval_iterations: 25
   verify_win_rate_threshold: 0.58
   verify_elo_threshold: 20.0

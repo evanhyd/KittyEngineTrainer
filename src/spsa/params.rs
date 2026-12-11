@@ -22,6 +22,7 @@ pub struct ParamDef {
 }
 
 impl ParamDef {
+    #[allow(clippy::too_many_arguments)]
     pub const fn new(
         name: &'static str,
         section: &'static str,
@@ -56,66 +57,56 @@ impl ParamDef {
 }
 
 pub const SEARCH_PARAMS: &[ParamDef] = &[
-    // Top-level (Aspiration window fixed as requested; improving_threshold active)
-    ParamDef::new("aspiration_window", "", ParamType::Int, 20.0, 250.0, 10.0, 100.0, false, 100.0),
-    ParamDef::new("aspiration_window_divisor", "", ParamType::Int, 2.0, 16.0, 1.0, 20.0, false, 5.0),
-    ParamDef::new("improving_threshold", "", ParamType::Int, 0.0, 150.0, 6.0, 60.0, true, 40.0),
+    // Top-level
+    ParamDef::new("aspiration_window", "", ParamType::Int, 20.0, 250.0, 10.0, 100.0, true, 89.0),
+    ParamDef::new("aspiration_window_divisor", "", ParamType::Int, 2.0, 16.0, 1.0, 20.0, true, 5.0),
+    ParamDef::new("improving_threshold", "", ParamType::Int, 0.0, 150.0, 6.0, 60.0, true, 31.0),
 
     // Reverse Futility Pruning (Static Null Move Pruning)
-    ParamDef::new("depth", "reverse_futility_pruning", ParamType::Int, 1.0, 8.0, 1.0, 15.0, true, 3.0),
-    ParamDef::new("multiplier", "reverse_futility_pruning", ParamType::Int, 30.0, 250.0, 15.0, 120.0, true, 100.0),
-    ParamDef::new("base", "reverse_futility_pruning", ParamType::Int, -50.0, 100.0, 10.0, 80.0, true, 0.0),
-    ParamDef::new("improving_bonus", "reverse_futility_pruning", ParamType::Int, 0.0, 100.0, 8.0, 60.0, true, 30.0),
+    ParamDef::new("multiplier", "reverse_futility_pruning", ParamType::Int, 30.0, 250.0, 15.0, 120.0, true, 95.0),
+    ParamDef::new("base", "reverse_futility_pruning", ParamType::Int, -50.0, 100.0, 10.0, 80.0, true, -7.0),
+    ParamDef::new("improving_bonus", "reverse_futility_pruning", ParamType::Int, 0.0, 100.0, 8.0, 60.0, true, 18.0),
 
     // Null Move Pruning
-    ParamDef::new("depth", "null_move_pruning", ParamType::Int, 1.0, 8.0, 1.0, 15.0, true, 4.0),
-    ParamDef::new("base", "null_move_pruning", ParamType::Int, 1.0, 6.0, 1.0, 20.0, true, 3.0),
-    ParamDef::new("depth_divisor", "null_move_pruning", ParamType::Int, 2.0, 12.0, 1.0, 20.0, true, 6.0),
-    ParamDef::new("eval_divisor", "null_move_pruning", ParamType::Int, 50.0, 500.0, 25.0, 200.0, true, 200.0),
-    ParamDef::new("max_eval_bonus", "null_move_pruning", ParamType::Int, 0.0, 6.0, 1.0, 16.0, true, 2.0),
+    ParamDef::new("base", "null_move_pruning", ParamType::Int, 1.0, 6.0, 1.0, 20.0, true, 6.0),
+    ParamDef::new("depth_divisor", "null_move_pruning", ParamType::Int, 2.0, 12.0, 1.0, 20.0, true, 5.0),
+    ParamDef::new("eval_divisor", "null_move_pruning", ParamType::Int, 50.0, 500.0, 25.0, 200.0, true, 196.0),
+    ParamDef::new("max_eval_bonus", "null_move_pruning", ParamType::Int, 0.0, 6.0, 1.0, 16.0, true, 1.0),
 
     // Futility Pruning
-    ParamDef::new("depth", "futility_pruning", ParamType::Int, 1.0, 8.0, 1.0, 15.0, true, 3.0),
-    ParamDef::new("multiplier", "futility_pruning", ParamType::Int, 30.0, 250.0, 15.0, 120.0, true, 100.0),
-    ParamDef::new("base", "futility_pruning", ParamType::Int, -50.0, 100.0, 10.0, 80.0, true, 0.0),
+    ParamDef::new("multiplier", "futility_pruning", ParamType::Int, 30.0, 250.0, 15.0, 120.0, true, 93.0),
+    ParamDef::new("base", "futility_pruning", ParamType::Int, -50.0, 100.0, 10.0, 80.0, true, 6.0),
     ParamDef::new("improving_bonus", "futility_pruning", ParamType::Int, 0.0, 80.0, 8.0, 60.0, true, 20.0),
 
     // SEE Pruning
-    ParamDef::new("depth", "see_pruning", ParamType::Int, 1.0, 8.0, 1.0, 15.0, true, 3.0),
     ParamDef::new("multiplier", "see_pruning", ParamType::Int, -250.0, -30.0, 15.0, 120.0, true, -100.0),
-    ParamDef::new("base", "see_pruning", ParamType::Int, -100.0, 50.0, 10.0, 80.0, true, 0.0),
+    ParamDef::new("base", "see_pruning", ParamType::Int, -100.0, 50.0, 10.0, 80.0, true, -7.0),
 
     // Late Move Pruning
-    ParamDef::new("depth", "late_move_pruning", ParamType::Int, 1.0, 10.0, 1.0, 15.0, true, 4.0),
-    ParamDef::new("multiplier", "late_move_pruning", ParamType::Int, 1.0, 6.0, 1.0, 20.0, true, 2.0),
-    ParamDef::new("base", "late_move_pruning", ParamType::Int, 1.0, 16.0, 1.0, 20.0, true, 6.0),
-
-    // History Pruning
-    ParamDef::new("depth", "history_pruning", ParamType::Int, 1.0, 8.0, 1.0, 15.0, true, 3.0),
-    ParamDef::new("multiplier", "history_pruning", ParamType::Int, -600.0, -50.0, 30.0, 250.0, true, -300.0),
-    ParamDef::new("base", "history_pruning", ParamType::Int, -1000.0, -100.0, 50.0, 375.0, true, -500.0),
+    ParamDef::new("multiplier", "late_move_pruning", ParamType::Int, 1.0, 6.0, 1.0, 20.0, true, 1.0),
+    ParamDef::new("base", "late_move_pruning", ParamType::Int, 1.0, 16.0, 1.0, 20.0, true, 3.0),
 
     // Late Move Reductions (LMR)
-    ParamDef::new("depth", "late_move_reductions", ParamType::Int, 1.0, 6.0, 1.0, 15.0, true, 3.0),
-    ParamDef::new("base", "late_move_reductions", ParamType::Float, 0.2, 2.0, 0.06, 0.50, true, 0.7844),
-    ParamDef::new("divisor", "late_move_reductions", ParamType::Float, 1.0, 5.0, 0.15, 1.25, true, 2.69),
-    ParamDef::new("history_k", "late_move_reductions", ParamType::Float, 0.0001, 0.01, 0.0003, 0.0025, true, 0.001),
-    ParamDef::new("history_b", "late_move_reductions", ParamType::Float, -1.0, 1.0, 0.08, 0.60, true, 0.0),
+    ParamDef::new("base", "late_move_reductions", ParamType::Float, 0.2, 2.0, 0.06, 0.50, true, 0.72269),
+    ParamDef::new("divisor", "late_move_reductions", ParamType::Float, 1.0, 5.0, 0.15, 1.25, true, 2.60177),
+    ParamDef::new("history_k", "late_move_reductions", ParamType::Float, 0.0001, 0.01, 0.0003, 0.0025, true, 0.00148),
+    ParamDef::new("history_b", "late_move_reductions", ParamType::Float, -1.0, 1.0, 0.08, 0.60, true, 0.06640),
 
     // Internal Iterative Deepening (IID)
-    ParamDef::new("depth", "internal_iterative_deepening", ParamType::Int, 1.0, 8.0, 1.0, 15.0, true, 4.0),
+    ParamDef::new("depth", "internal_iterative_deepening", ParamType::Int, 1.0, 8.0, 1.0, 15.0, true, 3.0),
 
     // Singular Extension
-    ParamDef::new("depth", "singular_extension", ParamType::Int, 4.0, 12.0, 1.0, 15.0, true, 8.0),
-    ParamDef::new("depth_margin", "singular_extension", ParamType::Int, 1.0, 6.0, 1.0, 20.0, true, 3.0),
-    ParamDef::new("multiplier", "singular_extension", ParamType::Int, 0.0, 10.0, 1.0, 20.0, true, 2.0),
-    ParamDef::new("base", "singular_extension", ParamType::Int, 0.0, 80.0, 4.0, 50.0, true, 30.0),
+    ParamDef::new("depth", "singular_extension", ParamType::Int, 4.0, 12.0, 1.0, 15.0, true, 10.0),
+    ParamDef::new("multiplier", "singular_extension", ParamType::Int, 0.0, 10.0, 1.0, 20.0, true, 1.0),
+    ParamDef::new("base", "singular_extension", ParamType::Int, 0.0, 80.0, 4.0, 50.0, true, 38.0),
+    ParamDef::new("double_margin", "singular_extension", ParamType::Int, 5.0, 100.0, 4.0, 50.0, true, 30.0),
 
     // History Heuristics
-    ParamDef::new("max_quiet_history", "history_heuristics", ParamType::Int, 200.0, 2500.0, 80.0, 500.0, true, 770.0),
-    ParamDef::new("max_refutation_history", "history_heuristics", ParamType::Int, 300.0, 3000.0, 120.0, 750.0, true, 1230.0),
-    ParamDef::new("max_followup_history", "history_heuristics", ParamType::Int, 100.0, 2000.0, 60.0, 375.0, true, 500.0),
-    ParamDef::new("max_capture_history", "history_heuristics", ParamType::Int, 100.0, 2000.0, 50.0, 300.0, true, 400.0),
+    ParamDef::new("max_quiet_history", "history_heuristics", ParamType::Int, 200.0, 2500.0, 80.0, 500.0, true, 749.0),
+    ParamDef::new("max_refutation_history", "history_heuristics", ParamType::Int, 300.0, 3000.0, 120.0, 750.0, true, 1211.0),
+    ParamDef::new("max_followup_history", "history_heuristics", ParamType::Int, 100.0, 2000.0, 60.0, 375.0, true, 487.0),
+    ParamDef::new("max_capture_history", "history_heuristics", ParamType::Int, 100.0, 2000.0, 50.0, 300.0, true, 385.0),
+    ParamDef::new("pawn_correction_weight", "history_heuristics", ParamType::Float, 0.0, 1.0, 0.05, 0.40, true, 0.50448),
 ];
 
 pub fn find_param(key: &str) -> Option<&'static ParamDef> {
@@ -277,41 +268,30 @@ pub fn serialize_search_config(values: &HashMap<String, f64>) -> String {
     out.push_str(&format!("improving_threshold: {}\n\n", get_val("improving_threshold")));
 
     out.push_str("reverse_futility_pruning:\n");
-    out.push_str(&format!("  depth: {}\n", get_val("reverse_futility_pruning.depth")));
     out.push_str(&format!("  multiplier: {}\n", get_val("reverse_futility_pruning.multiplier")));
     out.push_str(&format!("  base: {}\n", get_val("reverse_futility_pruning.base")));
     out.push_str(&format!("  improving_bonus: {}\n\n", get_val("reverse_futility_pruning.improving_bonus")));
 
     out.push_str("null_move_pruning:\n");
-    out.push_str(&format!("  depth: {}\n", get_val("null_move_pruning.depth")));
     out.push_str(&format!("  base: {}\n", get_val("null_move_pruning.base")));
     out.push_str(&format!("  depth_divisor: {}\n", get_val("null_move_pruning.depth_divisor")));
     out.push_str(&format!("  eval_divisor: {}\n", get_val("null_move_pruning.eval_divisor")));
     out.push_str(&format!("  max_eval_bonus: {}\n\n", get_val("null_move_pruning.max_eval_bonus")));
 
     out.push_str("futility_pruning:\n");
-    out.push_str(&format!("  depth: {}\n", get_val("futility_pruning.depth")));
     out.push_str(&format!("  multiplier: {}\n", get_val("futility_pruning.multiplier")));
     out.push_str(&format!("  base: {}\n", get_val("futility_pruning.base")));
     out.push_str(&format!("  improving_bonus: {}\n\n", get_val("futility_pruning.improving_bonus")));
 
     out.push_str("see_pruning:\n");
-    out.push_str(&format!("  depth: {}\n", get_val("see_pruning.depth")));
     out.push_str(&format!("  multiplier: {}\n", get_val("see_pruning.multiplier")));
     out.push_str(&format!("  base: {}\n\n", get_val("see_pruning.base")));
 
     out.push_str("late_move_pruning:\n");
-    out.push_str(&format!("  depth: {}\n", get_val("late_move_pruning.depth")));
     out.push_str(&format!("  multiplier: {}\n", get_val("late_move_pruning.multiplier")));
     out.push_str(&format!("  base: {}\n\n", get_val("late_move_pruning.base")));
 
-    out.push_str("history_pruning:\n");
-    out.push_str(&format!("  depth: {}\n", get_val("history_pruning.depth")));
-    out.push_str(&format!("  multiplier: {}\n", get_val("history_pruning.multiplier")));
-    out.push_str(&format!("  base: {}\n\n", get_val("history_pruning.base")));
-
     out.push_str("late_move_reductions:\n");
-    out.push_str(&format!("  depth: {}\n", get_val("late_move_reductions.depth")));
     out.push_str(&format!("  base: {}\n", get_val("late_move_reductions.base")));
     out.push_str(&format!("  divisor: {}\n", get_val("late_move_reductions.divisor")));
     out.push_str(&format!("  history_k: {}\n", get_val("late_move_reductions.history_k")));
@@ -322,28 +302,58 @@ pub fn serialize_search_config(values: &HashMap<String, f64>) -> String {
 
     out.push_str("singular_extension:\n");
     out.push_str(&format!("  depth: {}\n", get_val("singular_extension.depth")));
-    out.push_str(&format!("  depth_margin: {}\n", get_val("singular_extension.depth_margin")));
     out.push_str(&format!("  multiplier: {}\n", get_val("singular_extension.multiplier")));
-    out.push_str(&format!("  base: {}\n\n", get_val("singular_extension.base")));
+    out.push_str(&format!("  base: {}\n", get_val("singular_extension.base")));
+    out.push_str(&format!("  double_margin: {}\n\n", get_val("singular_extension.double_margin")));
 
     out.push_str("history_heuristics:\n");
     out.push_str(&format!("  max_quiet_history: {}\n", get_val("history_heuristics.max_quiet_history")));
     out.push_str(&format!("  max_refutation_history: {}\n", get_val("history_heuristics.max_refutation_history")));
     out.push_str(&format!("  max_followup_history: {}\n", get_val("history_heuristics.max_followup_history")));
     out.push_str(&format!("  max_capture_history: {}\n", get_val("history_heuristics.max_capture_history")));
+    out.push_str(&format!("  pawn_correction_weight: {}\n", get_val("history_heuristics.pawn_correction_weight")));
 
     out
 }
 
-pub fn write_search_config<P: AsRef<Path>>(values: &HashMap<String, f64>, output_path: P) -> Result<(), String> {
-    let content = serialize_search_config(values);
-    let p = output_path.as_ref();
-    if let Some(parent) = p.parent() {
+/// Atomically writes `content` to `path` via a sibling `.tmp` file + `sync_all` + `rename`
+/// so an abrupt interrupt can never leave a truncated or corrupted config/state file.
+pub fn atomic_write<P: AsRef<Path>>(path: P, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    let p = path.as_ref();
+    if let Some(parent) = p.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create parent directory for {}: {}", p.display(), e))?;
     }
-    fs::write(p, content)
-        .map_err(|e| format!("Failed to write search config to {}: {}", p.display(), e))
+
+    let tmp_name = format!(
+        "{}.tmp",
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config")
+    );
+    let tmp_path = p.with_file_name(tmp_name);
+
+    {
+        let mut f = fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create temp file {}: {}", tmp_path.display(), e))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to write temp file {}: {}", tmp_path.display(), e))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed to sync temp file {}: {}", tmp_path.display(), e))?;
+    }
+
+    fs::rename(&tmp_path, p).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed to atomically replace {}: {}", p.display(), e)
+    })
+}
+
+pub fn write_search_config<P: AsRef<Path>>(values: &HashMap<String, f64>, output_path: P) -> Result<(), String> {
+    let content = serialize_search_config(values);
+    atomic_write(output_path, &content)
 }
 
 #[cfg(test)]
@@ -352,13 +362,14 @@ mod tests {
 
     #[test]
     fn test_search_params_count_and_keys() {
-        assert_eq!(SEARCH_PARAMS.len(), 39);
+        assert_eq!(SEARCH_PARAMS.len(), 31);
         let mut keys = std::collections::HashSet::new();
         for p in SEARCH_PARAMS {
             let k = p.full_key();
             assert!(keys.insert(k.clone()), "Duplicate parameter key: {}", k);
             assert!(p.min_val <= p.max_val, "Invalid bounds for {}", k);
             assert!(p.default_val >= p.min_val && p.default_val <= p.max_val, "Default out of bounds for {}", k);
+            assert!(p.active, "All tunable parameters should be active: {}", k);
         }
     }
 
@@ -389,5 +400,35 @@ mod tests {
         let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
         assert!(parsed.get("aspiration_window").is_some());
         assert!(parsed.get("reverse_futility_pruning").is_some());
+        assert!(parsed.get("history_pruning").is_none());
+        assert!(
+            parsed
+                .get("singular_extension")
+                .and_then(|s| s.get("double_margin"))
+                .is_some()
+        );
+        let hh = parsed.get("history_heuristics").unwrap();
+        assert!(hh.get("pawn_correction_weight").is_some());
+        assert!(hh.get("non_pawn_correction_weight").is_none());
+        assert!(hh.get("minor_correction_weight").is_none());
+        assert!(hh.get("major_correction_weight").is_none());
+    }
+
+    #[test]
+    fn test_atomic_write_replaces_cleanly_without_tmp_leftover() {
+        let dir = std::env::temp_dir().join("kitty_spsa_atomic_write_test");
+        let _ = fs::remove_dir_all(&dir);
+        let target = dir.join("search_config.yaml");
+        let tmp = dir.join("search_config.yaml.tmp");
+
+        atomic_write(&target, "first: 1\n").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "first: 1\n");
+        assert!(!tmp.exists());
+
+        atomic_write(&target, "second: 2\n").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second: 2\n");
+        assert!(!tmp.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
