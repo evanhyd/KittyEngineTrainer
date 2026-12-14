@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use super::params::{
-    atomic_write, find_param, clamp_param_float, compute_discrete_perturbation, get_discrete_float,
+    atomic_write, find_param, clamp_param_float, compute_discrete_perturbation, effective_ck, get_discrete_float,
     SEARCH_PARAMS,
 };
 
@@ -169,8 +169,9 @@ impl SpsaOptimizer {
                 continue;
             }
 
-            // SPSA gradient step: delta_theta = ak * a_step * (score_diff * delta) / (2.0 * ck)
-            let step = ak * p.a_step * (score_diff * (delta as f64)) / (2.0 * ck);
+            // SPSA gradient step using the actual discrete perturbation scale effective_ck(p, ck).
+            let eff_ck = effective_ck(p, ck);
+            let step = ak * p.a_step * (score_diff * (delta as f64)) / (2.0 * eff_ck);
             let updated_val = clamp_param_float(&key, current_val + step);
             let rounded_change = ((updated_val - current_val) * 100_000.0).round() / 100_000.0;
 

@@ -42,7 +42,7 @@ engine:
 # ==============================================================================
 sprt:
   enabled: true
-  book_depth: 3
+  book_depth: 4
   time_control: "8+1.0"
   concurrency: 10
   max_rounds: 60
@@ -63,7 +63,7 @@ spsa:
   time_control: "10+0.1"
   concurrency: 10
   games_per_iteration: 30
-  book_depth: 3
+  book_depth: 4
   draw_movenumber: 40
   draw_movecount: 20
   draw_score: 10
