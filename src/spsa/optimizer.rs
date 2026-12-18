@@ -3,7 +3,8 @@ use std::fs;
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use super::params::{
-    atomic_write, find_param, clamp_param_float, compute_discrete_perturbation, effective_ck, get_discrete_float,
+    atomic_write, find_param, clamp_param_float, compute_discrete_perturbation, effective_ck,
+    enforce_param_constraints, get_discrete_float,
     SEARCH_PARAMS,
 };
 
@@ -87,6 +88,7 @@ impl SpsaOptimizer {
             let val = initial_theta.get(&key).copied().unwrap_or(p.default_val);
             theta.insert(key.clone(), clamp_param_float(&key, val));
         }
+        enforce_param_constraints(&mut theta);
 
         let mut opt = Self {
             alpha,
@@ -143,6 +145,9 @@ impl SpsaOptimizer {
             theta_minus.insert(key.clone(), minus_val);
         }
 
+        enforce_param_constraints(&mut theta_plus);
+        enforce_param_constraints(&mut theta_minus);
+
         (deltas, theta_plus, theta_minus)
     }
 
@@ -178,6 +183,8 @@ impl SpsaOptimizer {
             new_theta.insert(key.clone(), updated_val);
             param_changes.insert(key.clone(), rounded_change);
         }
+
+        enforce_param_constraints(&mut new_theta);
 
         self.history.push(SpsaIterationRecord {
             iteration: self.iteration,
@@ -243,6 +250,7 @@ impl SpsaOptimizer {
                 self.theta.insert(k.clone(), clamp_param_float(&k, v));
             }
         }
+        enforce_param_constraints(&mut self.theta);
         self.history = data.history_tail;
 
         Ok(())

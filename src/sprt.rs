@@ -154,8 +154,6 @@ pub fn check_sprt_early_cutoff(
 
     if max_possible_score < required_score {
         Some(SprtDecision::AcceptedH0)
-    } else if total >= 20 && current_score >= required_score {
-        Some(SprtDecision::AcceptedH1)
     } else {
         None
     }
@@ -836,12 +834,9 @@ mod tests {
         // Worst case = 61.5 < 62.59, best case = 63.5 >= 62.59 -> keep playing
         assert_eq!(check_sprt_early_cutoff(24, 19, 75, max_games, elo1), None);
 
-        // Case 4: Worst case meets H1 (+27 -19 =72, 2 games left):
-        // Worst case = 63.0 >= 62.59 -> AcceptedH1
-        assert_eq!(
-            check_sprt_early_cutoff(27, 19, 72, max_games, elo1),
-            Some(SprtDecision::AcceptedH1)
-        );
+        // Case 4: Even when current score >= required_score, do not shortcut to AcceptedH1;
+        // let real SPRT (LLR >= ubound) decide H1.
+        assert_eq!(check_sprt_early_cutoff(27, 19, 72, max_games, elo1), None);
     }
 
     #[test]

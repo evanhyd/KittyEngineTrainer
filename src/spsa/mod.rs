@@ -228,7 +228,7 @@ impl SPSATuner {
             0.101,
             1.0,
             1.0,
-            20.0,
+            400.0,
             state_path,
         );
 
@@ -240,56 +240,6 @@ impl SPSATuner {
             state_dir,
             logs_dir,
         }
-    }
-
-    pub fn run_iteration(&mut self) -> Result<(), String> {
-        let k = self.optimizer.iteration;
-
-        // 1. Generate perturbations
-        let (deltas, theta_plus, theta_minus) = self.optimizer.generate_perturbations();
-
-        let plus_yaml = self.state_dir.join("theta_plus.yaml");
-        let minus_yaml = self.state_dir.join("theta_minus.yaml");
-        write_search_config(&theta_plus, &plus_yaml)?;
-        write_search_config(&theta_minus, &minus_yaml)?;
-
-        // 2. Run match between Theta+ and Theta-
-        let pgn_file = self.logs_dir.join(format!("iter_{}_plus_vs_minus.pgn", k + 1));
-        let label = format!("SPSA #{}", k + 1);
-        let Some(match_res) = self.runner.run_spsa_match(
-            &label,
-            "Theta_Plus",
-            &plus_yaml,
-            "Theta_Minus",
-            &minus_yaml,
-            self.settings.games_per_iteration,
-            Some(&pgn_file),
-        )? else {
-            println!("🛑 Interrupted mid-batch (SPSA #{} discarded; will restart #{} on next run).", k + 1, k + 1);
-            return Ok(());
-        };
-
-        // 3. Update parameters (only reached if batch completed cleanly without interruption)
-        self.optimizer.update(&deltas, match_res.score_diff, match_res.total_games, match_res.elo_diff);
-
-        // 4. Save current theta
-        let current_theta_path = self.state_dir.join("current_theta.yaml");
-        let _ = write_search_config(&self.optimizer.theta, &current_theta_path);
-
-        // 5. Periodic SPRT verification (only every `verify_interval_iterations` so SPSA
-        // accumulates meaningful gradient steps instead of re-testing noisy single-batch spikes)
-        let should_verify = self.settings.verify_interval_iterations > 0
-            && (k + 1).is_multiple_of(self.settings.verify_interval_iterations);
-
-        if should_verify {
-            let deployed_theta = self.deployer.get_deployed_config();
-            let diffs = self.deployer.get_parameter_diff(&deployed_theta, &self.optimizer.theta);
-            if !diffs.is_empty() {
-                self.verify_and_deploy_if_better(&deployed_theta)?;
-            }
-        }
-
-        Ok(())
     }
 
     pub fn verify_and_deploy_if_better(
@@ -360,26 +310,31 @@ impl SPSATuner {
     }
 
     pub fn run_loop(&mut self, max_iterations: Option<usize>) {
+        use std::io::Write;
+        use std::sync::mpsc;
+        use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+        let num_workers = self.runner.config.concurrency.max(1);
         let iter_range = match max_iterations {
             Some(max_it) => format!("{}..{}", self.optimizer.iteration + 1, max_it),
             None => format!("{}..∞", self.optimizer.iteration + 1),
         };
         println!("================================================================================");
         println!(
-            "SPSA Tuner | Iter {} ({}g) | Batch {} | TC {} | {}t",
+            "SPSA Tuner (Async Pool) | Iter {} ({}g) | 2g pairs x {} workers | TC {}",
             iter_range,
             self.optimizer.total_games,
-            self.settings.games_per_iteration,
+            num_workers,
             self.runner.config.time_control,
-            self.runner.config.concurrency,
         );
         println!(
-            "  SPRT: Elo [{}, {}] (a={}, b={}, max {}g) | Config: {} (Ctrl+C to stop)",
+            "  SPRT: Elo [{}, {}] (a={}, b={}, max {}g, every {} iters) | Config: {} (Ctrl+C to stop)",
             self.settings.sprt_elo0,
             self.settings.sprt_elo1,
             self.settings.sprt_alpha,
             self.settings.sprt_beta,
             self.settings.sprt_max_rounds * 2,
+            self.settings.verify_interval_iterations,
             self.deployer.engine_config_path.display(),
         );
         println!("================================================================================");
@@ -387,21 +342,225 @@ impl SPSATuner {
         crate::signal::clear_stop_files();
         crate::signal::init();
 
-        while max_iterations.is_none_or(|max_it| self.optimizer.iteration < max_it) {
-            if crate::signal::is_stop_requested() {
-                println!("\n🛑 Graceful SPSA stop requested.");
+        struct WorkerJob {
+            deltas: HashMap<String, i32>,
+            theta_plus: HashMap<String, f64>,
+            theta_minus: HashMap<String, f64>,
+            seed: u32,
+        }
+        struct WorkerResult {
+            worker_id: usize,
+            deltas: HashMap<String, i32>,
+            result: Result<Option<runner::MatchResult>, String>,
+        }
+
+        let (result_tx, result_rx) = mpsc::channel::<WorkerResult>();
+        let mut job_txs: Vec<mpsc::Sender<WorkerJob>> = Vec::with_capacity(num_workers);
+        let mut handles = Vec::with_capacity(num_workers);
+
+        for worker_id in 0..num_workers {
+            let (job_tx, job_rx) = mpsc::channel::<WorkerJob>();
+            let res_tx = result_tx.clone();
+            let runner = self.runner.clone();
+            let plus_yaml = self.state_dir.join(format!("worker_{}_plus.yaml", worker_id));
+            let minus_yaml = self.state_dir.join(format!("worker_{}_minus.yaml", worker_id));
+
+            let handle = std::thread::spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    if crate::signal::is_stop_requested() {
+                        break;
+                    }
+                    let outcome = write_search_config(&job.theta_plus, &plus_yaml)
+                        .and_then(|()| write_search_config(&job.theta_minus, &minus_yaml))
+                        .and_then(|()| runner.run_spsa_pair(&plus_yaml, &minus_yaml, job.seed));
+
+                    if res_tx.send(WorkerResult {
+                        worker_id,
+                        deltas: job.deltas,
+                        result: outcome,
+                    }).is_err() {
+                        break;
+                    }
+                }
+                let _ = fs::remove_file(&plus_yaml);
+                let _ = fs::remove_file(&minus_yaml);
+            });
+
+            job_txs.push(job_tx);
+            handles.push(handle);
+        }
+        drop(result_tx);
+
+        let seed_base = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        let mut next_seed_counter: u64 = 0;
+
+        let verify_interval = self.settings.verify_interval_iterations;
+        let mut next_verify_iter = if verify_interval > 0 {
+            ((self.optimizer.iteration / verify_interval) + 1) * verify_interval
+        } else {
+            usize::MAX
+        };
+
+        let mut in_flight: usize = 0;
+        let mut draining_for_verify = false;
+        let mut stop_on_error = false;
+        let mut idle_workers: Vec<usize> = (0..num_workers).collect();
+        let current_theta_path = self.state_dir.join("current_theta.yaml");
+
+        let session_start = Instant::now();
+        let mut session_games: usize = 0;
+        let mut window_wins: usize = 0;
+        let mut window_losses: usize = 0;
+        let mut window_draws: usize = 0;
+
+        let render_status = |iter: usize,
+                             next_verify: usize,
+                             total_games: usize,
+                             w: usize,
+                             l: usize,
+                             d: usize,
+                             s_games: usize,
+                             (ak, ck): (f64, f64),
+                             active: usize,
+                             draining: bool| {
+            let mins = session_start.elapsed().as_secs_f64() / 60.0;
+            let gpm = if mins > 1e-6 { s_games as f64 / mins } else { 0.0 };
+            let target_str = if next_verify == usize::MAX {
+                "∞".to_string()
+            } else {
+                next_verify.to_string()
+            };
+            let state_tag = if draining { " [draining]" } else { "" };
+            print!(
+                "\r[SPSA] Iter {}/{} | {}g (+{} -{} ={}) | {:.1} g/m | ak={:.3} ck={:.2} | workers={}/{}{}   ",
+                iter, target_str, total_games, w, l, d, gpm, ak, ck, active, num_workers, state_tag
+            );
+            let _ = std::io::stdout().flush();
+        };
+
+        // Dispatch helper closure via macro/loop
+        let mut dispatch_idle = |optimizer: &mut SpsaOptimizer,
+                                 idle: &mut Vec<usize>,
+                                 in_flight_cnt: &mut usize,
+                                 draining: bool| {
+            while let Some(wid) = idle.pop() {
+                if draining || crate::signal::is_stop_requested() {
+                    idle.push(wid);
+                    break;
+                }
+                if let Some(max_it) = max_iterations
+                    && optimizer.iteration + *in_flight_cnt >= max_it
+                {
+                    idle.push(wid);
+                    break;
+                }
+                let (deltas, theta_plus, theta_minus) = optimizer.generate_perturbations();
+                next_seed_counter += 1;
+                let seed = ((seed_base ^ next_seed_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)) as u32).max(1);
+                if job_txs[wid].send(WorkerJob { deltas, theta_plus, theta_minus, seed }).is_ok() {
+                    *in_flight_cnt += 1;
+                }
+            }
+        };
+
+        dispatch_idle(&mut self.optimizer, &mut idle_workers, &mut in_flight, draining_for_verify);
+        render_status(
+            self.optimizer.iteration,
+            next_verify_iter,
+            self.optimizer.total_games,
+            window_wins,
+            window_losses,
+            window_draws,
+            session_games,
+            self.optimizer.get_step_sizes(self.optimizer.iteration),
+            in_flight,
+            draining_for_verify,
+        );
+
+        while in_flight > 0 {
+            let Ok(done) = result_rx.recv() else {
                 break;
+            };
+            in_flight -= 1;
+            idle_workers.push(done.worker_id);
+
+            match done.result {
+                Ok(Some(match_res)) => {
+                    self.optimizer.update(&done.deltas, match_res.score_diff, match_res.total_games, match_res.elo_diff);
+                    let _ = write_search_config(&self.optimizer.theta, &current_theta_path);
+                    session_games += match_res.total_games;
+                    window_wins += match_res.wins;
+                    window_losses += match_res.losses;
+                    window_draws += match_res.draws;
+
+                    if verify_interval > 0 && self.optimizer.iteration >= next_verify_iter {
+                        draining_for_verify = true;
+                    }
+                }
+                Ok(None) => {
+                    // Interrupted cleanly by stop request
+                }
+                Err(e) => {
+                    eprintln!("\n⚠️ SPSA worker {} failed: {}", done.worker_id, e);
+                    stop_on_error = true;
+                }
             }
 
-            if let Err(e) = self.run_iteration() {
-                eprintln!("\n⚠️ SPSA iteration failed: {}", e);
-                break;
+            if stop_on_error || crate::signal::is_stop_requested() {
+                continue;
             }
+
+            if draining_for_verify {
+                // Only wait for all workers to complete before running SPRT verification
+                if in_flight == 0 {
+                    println!();
+                    let deployed_theta = self.deployer.get_deployed_config();
+                    let diffs = self.deployer.get_parameter_diff(&deployed_theta, &self.optimizer.theta);
+                    if !diffs.is_empty()
+                        && let Err(e) = self.verify_and_deploy_if_better(&deployed_theta)
+                    {
+                        eprintln!("\n⚠️ SPRT verification failed: {}", e);
+                        break;
+                    }
+                    draining_for_verify = false;
+                    window_wins = 0;
+                    window_losses = 0;
+                    window_draws = 0;
+                    while next_verify_iter <= self.optimizer.iteration {
+                        next_verify_iter += verify_interval;
+                    }
+                    dispatch_idle(&mut self.optimizer, &mut idle_workers, &mut in_flight, false);
+                }
+            } else {
+                dispatch_idle(&mut self.optimizer, &mut idle_workers, &mut in_flight, false);
+            }
+
+            render_status(
+                self.optimizer.iteration,
+                next_verify_iter,
+                self.optimizer.total_games,
+                window_wins,
+                window_losses,
+                window_draws,
+                session_games,
+                self.optimizer.get_step_sizes(self.optimizer.iteration),
+                in_flight,
+                draining_for_verify,
+            );
+        }
+
+        // Drop job channels so workers exit cleanly, then join
+        drop(job_txs);
+        for h in handles {
+            let _ = h.join();
         }
 
         crate::signal::clear_stop_files();
-        println!("\nSPSA Tuner stopped cleanly at completed iteration {} (next run starts #{}).",
-            self.optimizer.iteration, self.optimizer.iteration + 1);
+        println!("\nSPSA Tuner stopped cleanly at completed iteration {} ({}g, next run starts #{}).",
+            self.optimizer.iteration, self.optimizer.total_games, self.optimizer.iteration + 1);
     }
 
     pub fn status(&self) {

@@ -115,11 +115,31 @@ pub const SEARCH_PARAMS: &[ParamDef] = &[
     ParamDef::new("max_refutation_history", "history_heuristics", ParamType::Int, 300.0, 3000.0, 120.0, 750.0, true, 1211.0),
     ParamDef::new("max_followup_history", "history_heuristics", ParamType::Int, 100.0, 2000.0, 60.0, 375.0, true, 487.0),
     ParamDef::new("max_capture_history", "history_heuristics", ParamType::Int, 100.0, 2000.0, 50.0, 300.0, true, 385.0),
-    ParamDef::new("pawn_correction_weight", "history_heuristics", ParamType::Float, 0.0, 1.0, 0.05, 0.40, true, 0.50448),
+    ParamDef::new("pawn_correction_weight", "history_heuristics", ParamType::Float, 0.0, 1.0, 0.05, 0.40, true, 0.52662),
 ];
 
 pub fn find_param(key: &str) -> Option<&'static ParamDef> {
     SEARCH_PARAMS.iter().find(|p| p.full_key() == key)
+}
+
+pub const MAX_QUIET_HISTORY_SUM: f64 = 4096.0;
+
+/// Enforces coupled parameter sum constraints so SPSA never drifts into unstable regions:
+/// - Quiet history caps: max_quiet + max_refutation + max_followup <= 4096 (kMaxHistoryScore).
+pub fn enforce_param_constraints(theta: &mut HashMap<String, f64>) {
+    const K_QUIET: &str = "history_heuristics.max_quiet_history";
+    const K_REF: &str = "history_heuristics.max_refutation_history";
+    const K_FOL: &str = "history_heuristics.max_followup_history";
+    let q = theta.get(K_QUIET).copied().unwrap_or(0.0);
+    let r = theta.get(K_REF).copied().unwrap_or(0.0);
+    let f = theta.get(K_FOL).copied().unwrap_or(0.0);
+    let hist_sum = q + r + f;
+    if hist_sum > MAX_QUIET_HISTORY_SUM {
+        let scale = MAX_QUIET_HISTORY_SUM / hist_sum;
+        if let Some(v) = theta.get_mut(K_QUIET) { *v = clamp_param_float(K_QUIET, *v * scale); }
+        if let Some(v) = theta.get_mut(K_REF) { *v = clamp_param_float(K_REF, *v * scale); }
+        if let Some(v) = theta.get_mut(K_FOL) { *v = clamp_param_float(K_FOL, *v * scale); }
+    }
 }
 
 pub fn clamp_param_float(key: &str, val: f64) -> f64 {
@@ -482,5 +502,20 @@ mod tests {
         assert!(!tmp.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_enforce_param_constraints_caps_sums() {
+        let mut theta = HashMap::new();
+        theta.insert("history_heuristics.max_quiet_history".to_string(), 2000.0);
+        theta.insert("history_heuristics.max_refutation_history".to_string(), 2000.0);
+        theta.insert("history_heuristics.max_followup_history".to_string(), 1500.0);
+
+        enforce_param_constraints(&mut theta);
+
+        let hist_sum = theta["history_heuristics.max_quiet_history"]
+            + theta["history_heuristics.max_refutation_history"]
+            + theta["history_heuristics.max_followup_history"];
+        assert!(hist_sum <= MAX_QUIET_HISTORY_SUM + 1e-9);
     }
 }

@@ -53,17 +53,10 @@ pub fn required_score_fraction(elo: f64) -> f64 {
 /// Trusts SPRT `AcceptedH1` directly (controlled by `sprt_alpha`/`sprt_beta`),
 /// never promotes on `AcceptedH0`, and promotes `Inconclusive` only if it meets
 /// the `elo1` target with positive LLR and net wins.
-pub fn should_promote_spsa(result: &SprtResult, elo1: f64) -> bool {
-    if result.total_games == 0 {
-        return false;
-    }
-    match result.decision {
-        SprtDecisionType::AcceptedH1 => true,
-        SprtDecisionType::AcceptedH0 => false,
-        SprtDecisionType::Inconclusive => {
-            result.wins > result.losses && result.elo_diff >= elo1 && result.llr > 0.0
-        }
-    }
+pub fn should_promote_spsa(result: &SprtResult, _elo1: f64) -> bool {
+    result.total_games > 0
+        && result.decision == SprtDecisionType::AcceptedH1
+        && result.elo_diff > result.elo_error
 }
 
 /// Evaluates whether an SPRT match is already mathematically decided against
@@ -82,6 +75,7 @@ pub fn check_sprt_early_cutoff(
     })
 }
 
+#[derive(Clone)]
 pub struct CutechessRunnerConfig {
     pub cutechess_path: PathBuf,
     pub engine_path: PathBuf,
@@ -99,6 +93,7 @@ pub struct CutechessRunnerConfig {
     pub max_moves: usize,
 }
 
+#[derive(Clone)]
 pub struct CutechessRunner {
     pub config: CutechessRunnerConfig,
 }
@@ -130,21 +125,20 @@ impl CutechessRunner {
         args
     }
 
-    /// Runs an SPSA gradient match between Theta+ and Theta- in paired games.
-    /// Returns `Ok(None)` if interrupted by a stop signal so the partial batch is discarded.
-    #[allow(clippy::too_many_arguments)]
-    pub fn run_spsa_match(
+    /// Runs a single 2-game color-swapped SPSA pair on 1 core (for continuous async worker pool).
+    /// Returns `Ok(None)` if interrupted by a stop signal.
+    pub fn run_spsa_pair(
         &self,
-        label: &str,
-        name_plus: &str,
         config_plus_path: &Path,
-        name_minus: &str,
         config_minus_path: &Path,
-        total_games: usize,
-        pgn_path: Option<&Path>,
+        seed: u32,
     ) -> Result<Option<MatchResult>, String> {
-        let rounds = 1.max(total_games / 2);
-
+        if !self.config.cutechess_path.exists() {
+            return Err(format!(
+                "Cutechess executable not found at: {}",
+                self.config.cutechess_path.display()
+            ));
+        }
         if !self.config.engine_path.exists() {
             return Err(format!(
                 "KittyEngine binary not found at: {}",
@@ -156,12 +150,10 @@ impl CutechessRunner {
         let clean_book = to_clean_path(&self.config.book_path);
 
         let mut cmd = Command::new(clean_cutechess);
-        let plus_args = self.build_engine_args(name_plus, config_plus_path);
-        for a in plus_args {
+        for a in self.build_engine_args("Theta_Plus", config_plus_path) {
             cmd.arg(a);
         }
-        let minus_args = self.build_engine_args(name_minus, config_minus_path);
-        for a in minus_args {
+        for a in self.build_engine_args("Theta_Minus", config_minus_path) {
             cmd.arg(a);
         }
 
@@ -171,13 +163,15 @@ impl CutechessRunner {
             .arg(format!("book={}", clean_book.display()))
             .arg(format!("bookdepth={}", self.config.book_depth))
             .arg("-concurrency")
-            .arg(self.config.concurrency.to_string())
+            .arg("1")
             .arg("-rounds")
-            .arg(rounds.to_string())
+            .arg("1")
             .arg("-games")
             .arg("2")
             .arg("-repeat")
             .arg("-recover")
+            .arg("-srand")
+            .arg(seed.to_string())
             .arg("-draw")
             .arg(format!("movenumber={}", self.config.draw_movenumber))
             .arg(format!("movecount={}", self.config.draw_movecount))
@@ -191,16 +185,8 @@ impl CutechessRunner {
             .arg("-ratinginterval")
             .arg("1");
 
-        if let Some(pgn) = pgn_path {
-            let clean_pgn = to_clean_path(pgn);
-            if let Some(parent) = clean_pgn.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            cmd.arg("-pgnout").arg(clean_pgn);
-        }
-
         cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::inherit());
+        cmd.stderr(Stdio::null());
 
         let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn Cutechess: {}", e))?;
         let stdout = child.stdout.take().ok_or("Failed to capture Cutechess stdout")?;
@@ -220,9 +206,6 @@ impl CutechessRunner {
         let mut elo_diff = 0.0f64;
         let mut elo_error = 0.0f64;
         let mut interrupted = false;
-        let mut early_cutoff = false;
-
-        let score_prefix = format!("Score of {} vs {}:", name_plus, name_minus);
 
         loop {
             if crate::signal::is_stop_requested() {
@@ -237,10 +220,7 @@ impl CutechessRunner {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
 
-            let mut updated = false;
-
-            // Score: "Score of Theta_Plus vs Theta_Minus: 10 - 5 - 15  [0.583] 30"
-            if line.starts_with(&score_prefix) {
+            if line.starts_with("Score of Theta_Plus vs Theta_Minus:") {
                 let parts: Vec<&str> = line.split(':').collect();
                 if parts.len() > 1 {
                     let tokens: Vec<&str> = parts[1].split_whitespace().collect();
@@ -253,12 +233,10 @@ impl CutechessRunner {
                             wins = w;
                             losses = l;
                             draws = d;
-                            updated = true;
                         }
                 }
             }
 
-            // Elo: "Elo difference: 14.5 +/- 8.2"
             if let Some(pos) = line.find("Elo difference:") {
                 let rest = &line[pos + 15..];
                 let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -267,7 +245,6 @@ impl CutechessRunner {
                     && v.is_finite()
                 {
                     elo_diff = v;
-                    updated = true;
                 }
                 if tokens.len() >= 3 && tokens[1] == "+/-" {
                     let err_str = tokens[2].trim_end_matches(',');
@@ -278,38 +255,9 @@ impl CutechessRunner {
                     }
                 }
             }
-
-            if updated {
-                let total = wins + losses + draws;
-                let pct = if total > 0 {
-                    (wins as f64 + 0.5 * draws as f64) / total as f64 * 100.0
-                } else {
-                    0.0
-                };
-                print!(
-                    "\r[{}] {:>2}/{} (+{} -{} ={}) {:>5.1}% | Elo: {:>+5.1} +/- {:<4.1}   ",
-                    label, total, total_games, wins, losses, draws, pct, elo_diff, elo_error
-                );
-                let _ = std::io::stdout().flush();
-
-                // Early Mathematical Cutoff for SPSA iteration:
-                let remaining = total_games.saturating_sub(total);
-                let min_check = (total_games / 3).max(10);
-                if remaining > 0 && total >= min_check && (wins > losses + remaining || losses > wins + remaining) {
-                    print!(
-                        "\r[{}] {:>2}/{} (+{} -{} ={}) {:>5.1}% | Elo: {:>+5.1} +/- {:<4.1} [cutoff]",
-                        label, total, total_games, wins, losses, draws, pct, elo_diff, elo_error
-                    );
-                    let _ = std::io::stdout().flush();
-                    early_cutoff = true;
-                    let _ = child.kill();
-                    break;
-                }
-            }
         }
 
         let status = child.wait().map_err(|e| format!("Cutechess process wait error: {}", e))?;
-        println!();
 
         if interrupted || crate::signal::is_stop_requested() {
             return Ok(None);
@@ -317,25 +265,11 @@ impl CutechessRunner {
 
         let total = wins + losses + draws;
         if total == 0 {
-            return Err(format!(
-                "Cutechess exited with status {} and 0 games played. Check Cutechess path and configuration.",
-                status
-            ));
-        }
-
-        if !early_cutoff && total < total_games && !status.success() {
-            return Err(format!(
-                "Cutechess aborted mid-batch ({}/{} games, status {}); discarding partial batch.",
-                total, total_games, status
-            ));
+            return Err(format!("Cutechess pair exited with status {} and 0 games played.", status));
         }
 
         let score = wins as f64 + 0.5 * (draws as f64);
-        let score_diff = if total > 0 {
-            (wins as f64 - losses as f64) / (total as f64)
-        } else {
-            0.0
-        };
+        let score_diff = (wins as f64 - losses as f64) / (total as f64);
 
         Ok(Some(MatchResult {
             wins,
@@ -640,10 +574,10 @@ mod tests {
         // +10 -8 =78 (96 games, 4 left): max possible is 49.0 + 4 = 53.0 >= 52.875 -> still open
         assert_eq!(check_sprt_early_cutoff(10, 8, 78, 100, 20.0), None);
 
-        // +45 -5 =20 (70 games, 30 left): current score 55.0 >= 52.875 -> guaranteed >= +20 Elo -> AcceptedH1
+        // +45 -5 =20 (70 games, 30 left): do not shortcut to AcceptedH1; let real SPRT LLR decide
         assert_eq!(
             check_sprt_early_cutoff(45, 5, 20, 100, 20.0),
-            Some(SprtDecisionType::AcceptedH1)
+            None
         );
 
         // Immediate reject even before 20 games if impossible to reach elo1
@@ -658,22 +592,30 @@ mod tests {
 
     #[test]
     fn test_spsa_promotion_policy() {
-        // AcceptedH1 from SPRT promotes directly
+        // AcceptedH1 with elo_diff > elo_error promotes
         let accepted_h1 = SprtResult {
             decision: SprtDecisionType::AcceptedH1,
             wins: 45,
-            losses: 28,
-            draws: 127,
+            losses: 25,
+            draws: 130,
             total_games: 200,
             llr: 2.95,
             lbound: -2.25,
             ubound: 2.89,
-            elo_diff: 29.7,
+            elo_diff: 35.0,
             elo_error: 29.8,
         };
         assert!(should_promote_spsa(&accepted_h1, 10.0));
 
-        // Inconclusive meeting elo1 with positive LLR and wins > losses promotes
+        // AcceptedH1 with elo_diff <= elo_error must NOT promote
+        let noisy_h1 = SprtResult {
+            elo_diff: 25.0,
+            elo_error: 29.8,
+            ..accepted_h1.clone()
+        };
+        assert!(!should_promote_spsa(&noisy_h1, 10.0));
+
+        // Inconclusive never promotes, even if raw Elo diff is above elo1
         let solid_inc = SprtResult {
             decision: SprtDecisionType::Inconclusive,
             wins: 60,
@@ -686,7 +628,7 @@ mod tests {
             elo_diff: 13.0,
             elo_error: 18.0,
         };
-        assert!(should_promote_spsa(&solid_inc, 10.0));
+        assert!(!should_promote_spsa(&solid_inc, 10.0));
 
         // Inconclusive below elo1 does not promote
         let weak_inc = SprtResult {

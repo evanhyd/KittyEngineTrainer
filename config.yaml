@@ -60,14 +60,14 @@ sprt:
 # SPSA (Simultaneous Perturbation Stochastic Approximation) Search Tuner
 # ==============================================================================
 spsa:
-  time_control: "10+0.1"
+  time_control: "10+0.5"
   concurrency: 10
-  games_per_iteration: 30
+  games_per_iteration: 10
   book_depth: 4
   draw_movenumber: 40
   draw_movecount: 20
   draw_score: 10
-  resign_movecount: 10
+  resign_movecount: 6
   resign_score: 500
   max_moves: 200
   sprt_elo0: 0.0
@@ -75,6 +75,6 @@ spsa:
   sprt_alpha: 0.05
   sprt_beta: 0.10
   sprt_max_rounds: 100
-  verify_interval_iterations: 25
+  verify_interval_iterations: 400
   verify_win_rate_threshold: 0.58
   verify_elo_threshold: 20.0
